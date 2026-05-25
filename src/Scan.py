@@ -1,5 +1,7 @@
 import numpy as np
 
+from Visualizer import *
+
 
 class Scan:
     """小角中子散射实验数据类。
@@ -115,6 +117,20 @@ class Scan:
 
         print(f"\n数据矩阵尺寸: {self.data.shape}")
 
+    def visualize(self, show_colorbar=True, fig_size=(10, 8), log_scale=True):
+        """绘制数据的2D热力图象。
+
+        Args:
+            show_colorbar (bool): 是否显示颜色条
+            fig_size (tuple): 图像尺寸
+            log_scale (bool): 是否对颜色强度使用对数刻度
+
+        Returns:
+            matplotlib.figure.Figure: 生成的图像对象
+        """
+        return plot2d(self.get_data(), self.get_header()['scan title'], show_colorbar, fig_size, log_scale)
+
+
     def save_to_file(self, output_file_path):
         """将数据保存到文件。
 
@@ -136,4 +152,6 @@ class Scan:
 
 
 if __name__ == "__main__":
-    pass
+    scan = Scan('../test_data/Silver_8mm_500_4500rpm_8h_20260513_172825.txt')
+    fig = scan.visualize()
+    plt.show()
