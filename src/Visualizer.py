@@ -12,7 +12,8 @@ def plot2d(data, title: str = "2D Visualization",
            xlabel: str = "x",
            ylabel: str = "y",
            save_path: Optional[str] = None,
-           dpi: int = 150
+           dpi: int = 150,
+           ax = None
 ):
     """绘制二维热力图
 
@@ -27,6 +28,7 @@ def plot2d(data, title: str = "2D Visualization",
         ylabel: y轴名称
         save_path: 保存路径
         dpi: 图片分辨率
+        ax: matplotlib轴对象，如果为None则创建新图
 
     Returns:
         fig, ax
@@ -41,7 +43,10 @@ def plot2d(data, title: str = "2D Visualization",
     if data.size == 0:
         raise ValueError("Input data is empty")
 
-    fig, ax = plt.subplots(figsize=fig_size, dpi=dpi)
+    if ax is None:
+        fig, ax = plt.subplots(figsize=fig_size, dpi=dpi)
+    else:
+        fig = ax.get_figure()
 
     masked_data = np.ma.masked_invalid(data)
     masked_data = np.ma.masked_less_equal(masked_data, 0)
@@ -57,7 +62,8 @@ def plot2d(data, title: str = "2D Visualization",
             im = ax.imshow(masked_data, cmap=cmap, origin='lower', aspect='auto')
 
     except Exception as e:
-        plt.close(fig)
+        if ax is None:
+            plt.close(fig)
         raise RuntimeError(f"Plot failed: {e}")
 
     # 设置标题和标签
@@ -73,7 +79,8 @@ def plot2d(data, title: str = "2D Visualization",
             cbar.ax.yaxis.set_major_locator(plt.LogLocator(base=10))
 
     ax.grid(False)
-    plt.tight_layout()
+    if ax is None:
+        plt.tight_layout()
 
     if save_path:
         fig.savefig(save_path, bbox_inches="tight")

@@ -29,5 +29,13 @@ if __name__ == "__main__":
     before_calibrate = Scan('../test_data/Silver_8mm_500_4500rpm_8h_20260513_172825.txt')
     after_calibrate = calibrator.calibrate(before_calibrate.get_data())
 
-    fig, ax = plot2d(after_calibrate, 'after calibrated')
+    # 需要处理前后结果选这个
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(20, 8))
+    fig_temp1, ax1 = plot2d(before_calibrate.get_data(), 'Before Calibrated', ax=ax1)
+    fig_temp2, ax2 = plot2d(after_calibrate, 'After Calibrated', ax=ax2)
+    plt.tight_layout()
     plt.show()
+
+    # 只需要处理后结果选这个
+    # fig, ax = plot2d(after_calibrate, 'After Calibrated')
+    # plt.show()
