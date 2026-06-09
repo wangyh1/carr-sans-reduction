@@ -1,6 +1,6 @@
 import numpy as np
 
-from Visualizer import *
+from Visualizer import plot2d
 
 
 class Scan:
@@ -15,8 +15,8 @@ class Scan:
         Args:
             file_path (str, optional): 数据文件路径，如果提供则直接解析该文件
         """
-        self.header = {}
-        self.data = np.array([])
+        self.metadata: dict = {}
+        self.data: np.ndarray = np.array([])
 
         if file_path:
             self.parse_file(file_path)
@@ -36,10 +36,10 @@ class Scan:
             ValueError: 当文件格式不正确时抛出
         """
         try:
-            with open(file_path, 'r', encoding='utf-8') as file:
-                lines = file.readlines()
+            with open(file_path, 'r', encoding='utf-8') as f:
+                lines = f.readlines()
         except FileNotFoundError:
-            raise FileNotFoundError(f"文件 {file_path} 不存在")
+            raise FileNotFoundError(f"File {file_path} doesn't exist.")
         except UnicodeDecodeError:
             raise ValueError(f"File {file_path} is not utf-8.")
 
@@ -62,7 +62,7 @@ class Scan:
             line = lines[i]
             if line.startswith('#'):
                 key, value = line[1:].split('=', 1)
-                self.header[key.strip()] = value.strip()
+                self.metadata[key.strip()] = value.strip()
                 clean_header = line[1:].strip()
                 header_lines.append(clean_header)
             else:
@@ -97,7 +97,7 @@ class Scan:
         Returns:
             dict: 包含文件头键值对的字典
         """
-        return self.header.copy()
+        return self.metadata.copy()
 
     def get_data(self):
         """获取数据矩阵。
@@ -108,27 +108,17 @@ class Scan:
         return self.data.copy()
 
     def print_summary(self):
-        """打印数据摘要信息。
-        """
-        print(f"文件头键值对数量: {len(self.header)}")
-        print("文件头内容:")
-        for key, value in self.header.items():
-            print(f"  {key}: {value}")
+        """打印数据摘要信息。"""
+        for key, value in self.metadata.items():
+            print(f"  {key} = {value}")
 
-        print(f"\n数据矩阵尺寸: {self.data.shape}")
-
-    def visualize(self, show_colorbar=True, fig_size=(10, 8), log_scale=True):
+    def visualize(self, **kwargs):
         """绘制数据的2D热力图象。
 
-        Args:
-            show_colorbar (bool): 是否显示颜色条
-            fig_size (tuple): 图像尺寸
-            log_scale (bool): 是否对颜色强度使用对数刻度
-
         Returns:
-            matplotlib.figure.Figure: 生成的图像对象
+            fig, ax
         """
-        return plot2d(self.get_data(), self.get_header()['scan title'], show_colorbar, fig_size, log_scale)
+        return plot2d(self.get_data(), self.get_header()['scan title'], **kwargs)
 
 
     def save_to_file(self, output_file_path):
@@ -139,7 +129,7 @@ class Scan:
         """
         with open(output_file_path, 'w', encoding='utf-8') as file:
             # 写入文件头
-            for key, value in self.header.items():
+            for key, value in self.metadata.items():
                 file.write(f"# {key} = {value}\n")
 
             # 写入分隔符
@@ -152,6 +142,8 @@ class Scan:
 
 
 if __name__ == "__main__":
+    import matplotlib.pyplot as plt
+
     scan = Scan('../test_data/Silver_8mm_500_4500rpm_8h_20260513_172825.txt')
     fig = scan.visualize()
     plt.show()

@@ -1,7 +1,7 @@
 import numpy as np
 import os
 
-from Scan import Scan
+from scan import Scan
 from Visualizer import plot2d
 
 

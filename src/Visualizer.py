@@ -90,7 +90,7 @@ def plot2d(data, title: str = "2D Visualization",
 
 
 if __name__ == "__main__":
-    from Scan import Scan
+    from scan import Scan
 
     data_2d = Scan('../test_data/Silver_8mm_500_4500rpm_8h_20260513_172825.txt')
 
