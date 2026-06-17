@@ -1,8 +1,5 @@
-import numpy as np
-import os
-
-from scan import Scan
 from Visualizer import plot2d
+from scan import Scan
 
 
 class EfficiencyCalibrator:
