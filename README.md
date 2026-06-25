@@ -1,6 +1,124 @@
 # CARR堆中子小角散射（SANS）谱仪数据处理软件
 
-Author：王禹皓 Yuhao Wang 2540993941@qq.com
+Author：王禹皓 Yuhao WANG (2540993941@qq.com)
+> 将CARR堆SANS谱仪上得到的原始探测器数据批量处理为 I(q) 曲线。
+
+## 功能特性
+
+<!-- TODO: 列出已实现/计划实现的功能 -->
+- 解析原始 txt 数据文件（头文件参数 + 128×128 探测器矩阵）
+- 计算 q 值并进行径向平均，输出 I(q) 曲线
+- 支持命令行调用（sans-reduce）
+- TODO: 背景扣除 / mask / 透过率校正（如适用）
+
+## 安装
+
+### 环境要求
+
+- Python `>=` 3.9
+
+### 安装步骤
+ 
+```bash
+git clone <TODO: 仓库地址>
+cd carr-sans-reduction
+pip install -e .
+```
+ 
+`-e`（editable 模式）安装后，代码修改会立即生效，不用重新安装，适合开发阶段。给同组人用时也可以去掉 `-e` 做正式安装。
+ 
+## 使用示例
+ 
+### 命令行调用
+ 
+```bash
+sans-reduce <输入文件路径> -o <输出文件路径>
+```
+ 
+例如：
+ 
+```bash
+sans-reduce data/sample_raw.txt -o outputs/sample_Iq.txt
+```
+ 
+<!-- TODO: 根据实际CLI参数补充示例，比如批处理整个文件夹、自定义bin数量、指定mask文件等 -->
+
+### 日志
+ 
+默认输出 INFO 级别日志到终端（stderr，不影响 stdout 输出）。排查问题时可以加 `-v` 输出更详细的 DEBUG 日志，也可以用 `--log-file` 把日志同时写入文件，方便批处理时回溯某次运行记录：
+ 
+```bash
+sans-reduce data/sample_raw.txt -o outputs/sample_Iq.txt -v --log-file logs/run.log
+```
+ 
+查看所有可用参数：
+ 
+```bash
+sans-reduce --help
+```
+ 
+## 输入文件格式
+ 
+<!-- TODO: 按实际确定的格式填写 -->
+ 
+原始数据文件为 `.txt` 格式，结构如下：
+ 
+1. **头部**（第 1–N 行）：键值对形式，每行一个参数
+```
+   wavelength = TODO（单位）
+   sample_detector_distance = TODO（单位）
+   beam_center_x = TODO
+   beam_center_y = TODO
+   pixel_size = TODO（单位）
+```
+2. **数据矩阵**（第 N+1 行起）：128 × 128 个数值，TODO（分隔符说明，例如空格/逗号分隔）
+## 输出文件格式
+ 
+<!-- TODO: 按实际确定的格式填写 -->
+ 
+输出为 `.txt` / `.csv` 文件，包含以下列：
+ 
+| 列名 | 说明     | 单位            |
+|------|----------|-----------------|
+| q    | 散射矢量 | TODO（如 Å⁻¹）  |
+| I    | 散射强度 | TODO            |
+| dI   | 强度误差 | TODO（如适用）  |
+ 
+## 项目结构
+ 
+```
+src/sans_reduction/
+├── cli.py          # 命令行入口
+├── io.py           # 文件读写
+├── reduction.py    # 核心算法：q计算、径向平均
+└── corrections.py  # 背景/mask等校正
+```
+ 
+## 依赖
+ 
+详见 `pyproject.toml`，主要依赖：
+ 
+- numpy
+- scipy
+- matplotlib
+## 开发 / 测试
+ 
+```bash
+pip install -e ".[dev]"
+pytest
+```
+ 
+## 许可证
+ 
+本项目采用 [MIT License](LICENSE)。
+ 
+## 致谢 / 引用
+ 
+<!-- TODO: 如果用到了某个公式/算法/论文，可以在此说明 -->
+
+---
+以下为草稿
+
 
 #### 3.1.1 H2O 标准法
 

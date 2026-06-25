@@ -1,4 +1,4 @@
-from Visualizer import plot2d
+from plot import plot2d
 from scan import Scan
 
 
@@ -22,8 +22,8 @@ class EfficiencyCalibrator:
 if __name__ == "__main__":
     import matplotlib.pyplot as plt
 
-    calibrator = EfficiencyCalibrator('../test_data/Ban_8mm_500_4500rpm_8h_20260512_182304.txt')
-    before_calibrate = Scan('../test_data/Silver_8mm_500_4500rpm_8h_20260513_172825.txt')
+    calibrator = EfficiencyCalibrator('../../test/test_data/Ban_8mm_500_4500rpm_8h_20260512_182304.txt')
+    before_calibrate = Scan('../../test/test_data/Silver_8mm_500_4500rpm_8h_20260513_172825.txt')
     after_calibrate = calibrator.calibrate(before_calibrate.get_data())
 
     # 需要处理前后结果选这个

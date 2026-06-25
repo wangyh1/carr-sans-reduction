@@ -14,7 +14,7 @@ from typing import Optional
 
 import numpy as np
 
-from src.scan_data import SANSData
+from sans_reduction.scan_data import SANSData
 
 # 分隔符模式：支持冒号(:)、中文冒号(：)、等号(=)
 _SEP = r"[:：=]"

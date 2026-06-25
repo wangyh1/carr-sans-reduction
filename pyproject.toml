@@ -1,0 +1,34 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "carr-sans-reduction"
+version = "0.0.1"
+description = "将CARR堆SANS谱仪上得到的原始探测器数据批量处理为 I(q) 曲线"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+authors = [
+    { name = "Yuhao WANG", email = "2540993941@qq.com" }
+]
+
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "matplotlib>=3.7",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0",
+]
+
+# 这一段是让命令行能用的关键：
+# 定义了 "sans-reduce" 这个命令，安装后 (`pip install -e .`) 就能在bash里直接调用，
+# 它等价于自动生成了一个指向 sans_reduction/cli.py 里 main() 函数的可执行文件。
+[project.scripts]
+sans-reduce = "sans_reduction.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sans_reduction"]

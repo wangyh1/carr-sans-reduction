@@ -1,6 +1,6 @@
 import numpy as np
 
-from Visualizer import plot2d
+from plot import plot2d
 
 
 class Scan:
