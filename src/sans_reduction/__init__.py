@@ -11,12 +11,9 @@
 from importlib.metadata import PackageNotFoundError, version
 
 try:
-    # 注意：这里填的是 pyproject.toml [project].name 里的安装名（带短横线的
-    # "carr-sans-reduction"），不是这个import包名 "sans_reduction"，两者不一样。
     __version__ = version("carr-sans-reduction")
 except PackageNotFoundError:
-    # 包还没被 `pip install -e .` 安装时的兜底值（比如直接跑源码、某些CI场景）
-    __version__ = "0.0.0+unknown"
+    __version__ = "0.0.0+unknown"  # 包还没被 `pip install -e` 安装时的兜底值（比如直接跑源码、某些CI场景）
 
 # TODO: io.py / reduction.py 实现后，在这里暴露面向用户的公共API，例如：
 # from sans_reduction.io import read_raw_file, write_iq_curve
