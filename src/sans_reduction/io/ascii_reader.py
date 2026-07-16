@@ -6,14 +6,14 @@ into internal Scan objects.
 """
 
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Union
 
 import numpy as np
 
 from sans_reduction.models import Scan
 
 
-def read_ascii_scan(file_path: str | Path) -> Scan:
+def read_ascii_scan(file_path: Union[str, Path]) -> Scan:
     """
     Read one ASCII SANS scan file.
 
@@ -69,7 +69,7 @@ def _parse_ascii_file(path: Path):
 
     reading_matrix = False
 
-    with path.open("w", encoding="utf-8") as file:
+    with path.open("r", encoding="utf-8") as file:
         for line in file:
             line = line.strip()
             if not line:

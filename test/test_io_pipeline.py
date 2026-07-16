@@ -21,7 +21,7 @@ def test_ascii_to_json_pipeline(tmp_path):
     # 1. prepare test input
     # -------------------------
 
-    input_file = tmp_path / "sample_scan.json"
+    input_file = tmp_path / "sample_scan.txt"
 
     input_file.write_text(
 """

@@ -7,11 +7,12 @@ into JSON files.
 
 import json
 from pathlib import Path
+from typing import Union
 
 from sans_reduction.models import Scan
 
 
-def write_scan_json(scan: Scan, output_path: str | Path) -> None:
+def write_scan_json(scan: Scan, output_path: Union[str, Path]) -> None:
     """
     Write Scan object into a JSON file.
 
