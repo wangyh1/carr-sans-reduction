@@ -26,16 +26,16 @@ def test_read_ascii_header_and_matrix(tmp_path):
     )
 
     input_file.write_text(
-"""
-# Sample = Silver
-# Thickness = 8mm
-# Exposure = 60s
-################
-
-1,2,3
-4,5,6
-7,8,9
-""".strip(),
+    """
+    # Sample = Silver
+    # Thickness = 8mm
+    # Exposure = 60s
+    ################
+    
+    1,2,3
+    4,5,6
+    7,8,9
+    """.strip(),
         encoding="utf-8"
     )
 
@@ -64,13 +64,13 @@ def test_header_lines_start_with_hash(tmp_path):
     )
 
     input_file.write_text(
-"""
-# Parameter1 = value1
-# Parameter2 = value2
-################
-1,2
-3,4
-""".strip(),
+    """
+    # Parameter1 = value1
+    # Parameter2 = value2
+    ################
+    1,2
+    3,4
+    """.strip(),
         encoding="utf-8"
     )
 

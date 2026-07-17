@@ -24,15 +24,15 @@ def test_ascii_to_json_pipeline(tmp_path):
     input_file = tmp_path / "sample_scan.txt"
 
     input_file.write_text(
-"""
-# Sample = Silver
-# Thickness = 8mm
-# Exposure = 60s
-################
-1,2,3
-4,5,6
-7,8,9
-""".strip(),
+    """
+    # Sample = Silver
+    # Thickness = 8mm
+    # Exposure = 60s
+    ################
+    1,2,3
+    4,5,6
+    7,8,9
+    """.strip(),
         encoding="utf-8"
     )
 
