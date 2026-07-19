@@ -51,6 +51,14 @@ def _scan_to_dict(scan: Scan) -> dict:
             scan.scan_id,
         "source_file":
             scan.source_file,
+        "end_time":
+            scan.end_time.isoformat() if scan.end_time is not None else None,
+        "motor_positions":
+            scan.motor_positions,
+        "count_time":
+            scan.count_time,
+        "monitor_counts":
+            scan.monitor_counts,
         "parameters":
             scan.parameters,
         "detector_data":

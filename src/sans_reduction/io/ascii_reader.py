@@ -5,12 +5,17 @@ This module converts instrument ASCII files
 into internal Scan objects.
 """
 
+import math
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Dict, List, Union
+from typing import Dict, List, Optional, Tuple, Union
 
 import numpy as np
 
 from sans_reduction.models import Scan
+
+
+_BEIJING_TIMEZONE = timezone(timedelta(hours=8))
 
 
 def read_ascii_scan(file_path: Union[str, Path]) -> Scan:
@@ -37,11 +42,20 @@ def read_ascii_scan(file_path: Union[str, Path]) -> Scan:
 
     header, matrix = _parse_ascii_file(path)
 
+    end_time = _pop_end_time(header)
+    motor_positions = _pop_motor_positions(header)
+    count_time = _pop_float_parameter(header, "count time")
+    monitor_counts = _pop_integer_parameter(header, "monitor counts")
+
     scan_id = path.stem
 
     scan = Scan(
         scan_id=scan_id,
         source_file=str(path),
+        end_time=end_time,
+        motor_positions=motor_positions,
+        count_time=count_time,
+        monitor_counts=monitor_counts,
         parameters=header,
         detector_data=matrix
     )
@@ -112,6 +126,112 @@ def _parse_header(lines: List[str]) -> Dict[str, str]:
         parameters[key.strip()] = value.strip()
 
     return parameters
+
+
+def _pop_end_time(parameters: Dict[str, str]) -> Optional[datetime]:
+    """Combine the header date and time as a Beijing end time."""
+
+    date_value = parameters.get("date")
+    time_value = parameters.get("time")
+
+    if date_value is None and time_value is None:
+        return None
+    if date_value is None or time_value is None:
+        missing_key = "date" if date_value is None else "time"
+        raise ValueError(
+            f"Header parameter {missing_key!r} is required when the other "
+            "end-time component is present."
+        )
+
+    try:
+        end_time = datetime.strptime(
+            f"{date_value} {time_value}",
+            "%Y/%m/%d %H:%M:%S",
+        ).replace(tzinfo=_BEIJING_TIMEZONE)
+    except ValueError as error:
+        raise ValueError(
+            "Header parameters 'date' and 'time' must use "
+            "YYYY/M/D and H:MM:SS formats."
+        ) from error
+
+    parameters.pop("date")
+    parameters.pop("time")
+    return end_time
+
+
+def _pop_motor_positions(
+        parameters: Dict[str, str]
+) -> Optional[Tuple[float, ...]]:
+    """Extract motor positions as a tuple of finite floats."""
+
+    raw_value = parameters.get("motor positions")
+    if raw_value is None:
+        return None
+
+    try:
+        positions = tuple(
+            float(value.strip()) for value in raw_value.split(",")
+        )
+    except ValueError as error:
+        raise ValueError(
+            "Header parameter 'motor positions' must be a comma-separated "
+            "list of numbers."
+        ) from error
+
+    if not positions or not all(math.isfinite(value) for value in positions):
+        raise ValueError(
+            "Header parameter 'motor positions' must contain finite numbers."
+        )
+
+    parameters.pop("motor positions")
+    return positions
+
+
+def _pop_float_parameter(
+        parameters: Dict[str, str],
+        key: str
+) -> Optional[float]:
+    """Extract one optional finite floating-point header parameter."""
+
+    raw_value = parameters.get(key)
+    if raw_value is None:
+        return None
+
+    try:
+        value = float(raw_value)
+    except ValueError as error:
+        raise ValueError(
+            f"Header parameter {key!r} must be a number."
+        ) from error
+
+    if not math.isfinite(value):
+        raise ValueError(
+            f"Header parameter {key!r} must be a finite number."
+        )
+
+    parameters.pop(key)
+    return value
+
+
+def _pop_integer_parameter(
+        parameters: Dict[str, str],
+        key: str
+) -> Optional[int]:
+    """Extract one optional integer header parameter."""
+
+    raw_value = parameters.get(key)
+    if raw_value is None:
+        return None
+
+    try:
+        value = int(raw_value)
+    except ValueError as error:
+        raise ValueError(
+            f"Header parameter {key!r} must be an integer."
+        ) from error
+
+    parameters.pop(key)
+    return value
 
 
 def _parse_matrix(lines: List[str]):

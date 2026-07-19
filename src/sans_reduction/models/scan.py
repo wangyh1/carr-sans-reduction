@@ -5,8 +5,11 @@ This module defines the internal representation of
 a single SANS measurement scan.
 """
 
+import math
 from dataclasses import dataclass, field
-from typing import Dict, Optional
+from datetime import datetime, timedelta
+from numbers import Integral, Real
+from typing import ClassVar, Dict, Optional, Tuple
 
 import numpy as np
 
@@ -24,8 +27,20 @@ class Scan:
     source_file:
         Original data file path.
 
+    end_time:
+        Experiment end time.  When present, it uses Beijing time (UTC+08:00).
+
+    motor_positions:
+        Motor positions parsed from the instrument header.
+
+    count_time:
+        Counting duration parsed from the instrument header.
+
+    monitor_counts:
+        Monitor counts parsed from the instrument header.
+
     parameters:
-        Metadata parsed from the file header.
+        Remaining metadata parsed from the file header.
 
     detector_data:
         2D detector intensity matrix.
@@ -35,14 +50,26 @@ class Scan:
     """
 
     scan_id: str
-
     source_file: Optional[str] = None
+
+    end_time: Optional[datetime] = None
+    motor_positions: Optional[Tuple[float, ...]] = None
+    count_time: Optional[float] = None
+    monitor_counts: Optional[int] = None
 
     parameters: Dict[str, str] = field(default_factory=dict)
 
     detector_data: Optional[np.ndarray] = None
 
     processing_info: Dict[str, str] = field(default_factory=dict)
+
+    _RESERVED_PARAMETER_KEYS: ClassVar[frozenset] = frozenset({
+        "date",
+        "time",
+        "motor positions",
+        "count time",
+        "monitor counts",
+    })
 
     def validate(self) -> None:
         """
@@ -51,6 +78,41 @@ class Scan:
         This method only checks data structure.
         It does not perform scientific validation.
         """
+
+        if self.end_time is not None:
+            if not isinstance(self.end_time, datetime):
+                raise TypeError("End time must be a datetime object.")
+            if self.end_time.utcoffset() != timedelta(hours=8):
+                raise ValueError(
+                    "End time must use Beijing time (UTC+08:00)."
+                )
+
+        if self.motor_positions is not None:
+            if not isinstance(self.motor_positions, tuple):
+                raise TypeError("Motor positions must be a tuple.")
+            if any(
+                isinstance(position, bool)
+                or not isinstance(position, Real)
+                or not math.isfinite(position)
+                for position in self.motor_positions
+            ):
+                raise ValueError(
+                    "Motor positions must contain only finite numbers."
+                )
+
+        if self.count_time is not None:
+            if (
+                isinstance(self.count_time, bool)
+                or not isinstance(self.count_time, Real)
+                or not math.isfinite(self.count_time)
+            ):
+                raise ValueError("Count time must be a finite number.")
+
+        if self.monitor_counts is not None and (
+            isinstance(self.monitor_counts, bool)
+            or not isinstance(self.monitor_counts, Integral)
+        ):
+            raise ValueError("Monitor counts must be an integer.")
 
         if self.detector_data is None:
             raise ValueError(
@@ -89,6 +151,12 @@ class Scan:
         value:
             Parameter value.
         """
+
+        if key.strip().casefold() in self._RESERVED_PARAMETER_KEYS:
+            raise ValueError(
+                f"{key!r} is a reserved Scan field and cannot be added "
+                "to parameters."
+            )
 
         self.parameters[key] = value
 

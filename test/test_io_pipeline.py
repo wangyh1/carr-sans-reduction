@@ -25,6 +25,11 @@ def test_ascii_to_json_pipeline(tmp_path):
 
     input_file.write_text(
     """
+    # date = 2026/5/14
+    # time = 1:28:31
+    # motor positions = 499.994942,55.000000
+    # count time = 60.000
+    # monitor counts = 7259931
     # Sample = Silver
     # Thickness = 8mm
     # Exposure = 60s
@@ -43,6 +48,14 @@ def test_ascii_to_json_pipeline(tmp_path):
     scan = read_ascii_scan(input_file)
 
     assert scan.scan_id == "sample_scan"
+
+    assert scan.end_time.isoformat() == "2026-05-14T01:28:31+08:00"
+
+    assert scan.motor_positions == (499.994942, 55.0)
+
+    assert scan.count_time == 60.0
+
+    assert scan.monitor_counts == 7259931
 
     assert scan.parameters["Sample"] == "Silver"
 
@@ -66,7 +79,19 @@ def test_ascii_to_json_pipeline(tmp_path):
 
     assert data["scan_id"] == "sample_scan"
 
+    assert data["end_time"] == "2026-05-14T01:28:31+08:00"
+
+    assert data["motor_positions"] == [499.994942, 55.0]
+
+    assert data["count_time"] == 60.0
+
+    assert data["monitor_counts"] == 7259931
+
     assert data["parameters"]["Sample"] == "Silver"
+
+    assert "date" not in data["parameters"]
+
+    assert "time" not in data["parameters"]
 
     matrix = np.array(data["detector_data"])
     assert matrix.shape == (3, 3)

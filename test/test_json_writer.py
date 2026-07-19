@@ -2,6 +2,7 @@
 Unit tests for json_writer module.
 """
 
+from datetime import datetime, timedelta, timezone
 import json
 
 import numpy as np
@@ -20,6 +21,13 @@ def create_test_scan():
     return Scan(
         scan_id="test_scan",
         source_file="sample.txt",
+        end_time=datetime(
+            2026, 5, 14, 1, 28, 31,
+            tzinfo=timezone(timedelta(hours=8)),
+        ),
+        motor_positions=(499.994942, 55.0),
+        count_time=28800.0,
+        monitor_counts=7259931,
         parameters={
             "Sample": "Silver",
             "Thickness": "8mm"
@@ -50,6 +58,14 @@ def test_write_scan_json(tmp_path):
         data = json.load(f)
 
     assert data["scan_id"] == "test_scan"
+
+    assert data["end_time"] == "2026-05-14T01:28:31+08:00"
+
+    assert data["motor_positions"] == [499.994942, 55.0]
+
+    assert data["count_time"] == 28800.0
+
+    assert data["monitor_counts"] == 7259931
 
     assert data["parameters"]["Sample"] == "Silver"
 
