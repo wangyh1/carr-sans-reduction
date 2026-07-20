@@ -1,0 +1,653 @@
+# CARR SANS Reduction 开发者技术设计与实现指南
+
+## 1. 文档目的
+
+本文档面向 `carr-sans-reduction` 的开发者和维护者，说明当前软件的数据边界、模块职责、公共接口、配置来源、科学约定、测试要求及后续扩展方向。
+
+本文档描述的是当前正式代码，而不是完整的目标系统。尚未实现的功能会被明确标记，避免将配置预留字段或命令行占位入口误认为可用算法。
+
+当前基线：
+
+- 项目版本：`0.1.0`
+- Git 基线：`master` 分支的 `2c417d4`
+- 基线测试结果：`120 passed`
+- Python：`>= 3.9`
+
+测试数量会随着代码演进而变化。提交哈希和测试数量只用于标识本文档第一版所依据的代码状态。
+
+### 1.1 状态标记
+
+| 状态 | 含义 |
+|---|---|
+| 已实现 | 正式代码和测试中已有对应实现 |
+| 接口已预留 | 数据字段或入口已经存在，但科学算法尚未实现 |
+| 未实现 | 仅有设计约定或开发计划 |
+| 参考实现 | 位于 `reference/`，不属于正式包和正式 API |
+
+## 2. 系统目标与当前边界
+
+项目的最终目标是将 CARR SANS 谱仪产生的 ASCII 原始探测器数据自动归约为一维 `I(q)` 曲线，并保留足以重现实验数据处理过程的配置和来源信息。
+
+目标数据流如下：
+
+```mermaid
+flowchart LR
+    A["ASCII 原始文件"] --> B["Scan"]
+    Y["谱仪 YAML"] --> C["ReductionConfig"]
+    U["用户 YAML"] --> C
+    O["显式覆盖参数"] --> C
+    F["束流中心结果"] --> C
+    B --> C
+    B --> D["校正与归一化"]
+    C --> D
+    D --> E["pixel-to-q 映射"]
+    E --> G["径向平均"]
+    G --> H["IqCurve"]
+    H --> I["I(q) 输出"]
+```
+
+当前已经完成的主链为：
+
+```text
+ASCII → Scan → JSON
+
+Scan + 谱仪 YAML + 用户 YAML + 束流中心
+     → ReductionConfig
+```
+
+`IqCurve` 数据模型已经完成，但生成它所需的校正、q 映射和径向平均算法尚未接入正式处理管线。
+
+### 2.1 功能状态
+
+| 功能 | 状态 | 说明 |
+|---|---|---|
+| ASCII 头部和二维矩阵读取 | 已实现 | 由 `read_ascii_scan()` 完成 |
+| `Scan` 数据模型 | 已实现 | 当前唯一正式的原始测量模型 |
+| `Scan` JSON 输出 | 已实现 | 由 `write_scan_json()` 完成 |
+| `IqCurve` 数据模型 | 已实现 | 只保存归约结果，不执行计算 |
+| `ReductionConfig` | 已实现 | 完整、已校验、不可变的配置快照 |
+| YAML 配置读取和来源合并 | 已实现 | 谱仪配置、用户配置和显式覆盖 |
+| 样品—探测器距离求值 | 已实现 | 电机读数与标定偏移量相加 |
+| 束流中心算法 | 未实现 | `config_reader` 接收外部寻心结果 |
+| 硬脂酸银距离标定 | 未实现 | 当前由用户提供已标定的偏移量 |
+| 自动 q 范围 | 未实现 | 配置中的 `None` 为后续算法保留 |
+| pixel-to-q 映射 | 未实现 | 后续 reduction 模块 |
+| monitor/time 归一化 | 接口已预留 | 模式和 Scan 数据已存在，算法未接入 |
+| 科学校正流程 | 接口已预留 | 开关与标量参数已定义，算法未实现 |
+| 径向平均和误差传播 | 未实现 | 后续生成 `IqCurve` |
+| CLI `convert` | 已实现 | ASCII 转换为 Scan JSON |
+| CLI `reduce` | 接口已预留 | 当前只记录未实现警告 |
+
+## 3. 包结构与依赖方向
+
+当前正式代码结构为：
+
+```text
+src/sans_reduction/
+├── cli.py
+├── logging_config.py
+├── io/
+│   ├── ascii_reader.py
+│   ├── config_reader.py
+│   └── json_writer.py
+├── models/
+│   ├── scan.py
+│   └── iq_curve.py
+├── reduction/
+│   └── config.py
+└── resources/
+    └── instruments/
+        └── carr.yaml
+
+config/
+└── reduction.yaml
+
+reference/
+├── README.md
+├── EfficiencyCalibrator.py
+└── plot.py
+
+test/
+├── test_ascii_reader.py
+├── test_json_writer.py
+├── test_io_pipeline.py
+├── test_iq_curve.py
+├── test_reduction_config.py
+└── test_config_reader.py
+```
+
+模块职责如下：
+
+| 模块 | 职责 | 不应承担的职责 |
+|---|---|---|
+| `models` | 表示原始测量和归约结果的数据结构 | 文件读取、绘图、CLI、科学工作流编排 |
+| `io` | 解析外部文件、解析配置、序列化对象 | q 计算、校正、径向平均 |
+| `reduction` | 保存归约配置并逐步承载科学算法 | 用户交互、文件格式解析 |
+| `cli` | 参数解析、日志初始化和工作流入口 | 科学算法实现 |
+| `resources` | 随包发布的谱仪固定参数 | 每次实验变化或需重新标定的参数 |
+| `config` | 用户针对一次归约填写的配置模板 | 硬编码谱仪固定参数 |
+| `reference` | 保存历史算法和界面思路 | 正式导入、安装、测试和生产计算 |
+
+依赖应大体保持为：
+
+```text
+CLI → IO / reduction
+IO  → models / ReductionConfig
+reduction algorithms → models / ReductionConfig
+models → NumPy 和 Python 标准库
+```
+
+正式代码和测试不得依赖 `reference/`。
+
+## 4. 核心数据模型
+
+### 4.1 `Scan`：一次原始测量事实
+
+正式模型位于 [`models/scan.py`](../src/sans_reduction/models/scan.py)。它表示从一个实验文件读取的一次测量，不负责归一化、校正、q 计算或径向平均。
+
+| 字段 | 类型 | 来源 | 含义 |
+|---|---|---|---|
+| `scan_id` | `str` | 输入文件名去除扩展名 | Scan 标识符 |
+| `source_file` | `Optional[str]` | Reader | 原始文件路径 |
+| `end_time` | `Optional[datetime]` | ASCII `date + time` | 带 `UTC+08:00` 的实验结束时间 |
+| `motor_positions` | `Optional[Tuple[float, ...]]` | ASCII 头部 | 电机位置读数 |
+| `count_time` | `Optional[float]` | ASCII 头部 | 测量计数时间 |
+| `monitor_counts` | `Optional[int]` | ASCII 头部 | 入射束 monitor 计数 |
+| `parameters` | `Dict[str, str]` | ASCII 头部 | 未提升的剩余元数据 |
+| `detector_data` | `Optional[numpy.ndarray]` | ASCII 矩阵 | 二维探测器数据 |
+| `processing_info` | `Dict[str, str]` | 后续处理 | 描述性处理信息，不是状态机 |
+
+#### 4.1.1 元数据提升规则
+
+ASCII 头部并不是一个稳定的固定 schema。为了兼顾类型安全和格式扩展性，只有语义稳定、会参与归约计算的字段被提升到 `Scan` 顶层：
+
+- `motor positions` → `motor_positions`
+- `count time` → `count_time`
+- `monitor counts` → `monitor_counts`
+- `date + time` → `end_time`
+
+其他字段保留原始键名和值，继续存入 `parameters`。成功提升后，原始键会从 `parameters` 删除，避免同一信息出现两个来源。
+
+`Scan.add_parameter()` 拒绝添加上述保留键。不要通过直接修改 `parameters` 绕过这项约束。
+
+#### 4.1.2 时间约定
+
+ASCII 中的 `date` 和 `time` 表示实验结束时间，时区固定为北京时间 `UTC+08:00`。Reader 将两者合并为带时区的 `datetime`：
+
+```text
+date = 2026/5/14
+time = 1:28:31
+
+→ 2026-05-14T01:28:31+08:00
+```
+
+处理规则：
+
+- 两者都缺失：`end_time=None`。
+- 只存在一个：拒绝读取并抛出 `ValueError`。
+- 格式非法：拒绝读取，不将错误值静默保留为字符串。
+
+#### 4.1.3 结构校验边界
+
+`Scan.validate()` 当前检查：
+
+- `end_time` 必须是带北京时间偏移的 `datetime`。
+- 电机位置必须是有限实数元组。
+- `count_time` 必须是有限实数。
+- `monitor_counts` 必须是整数。
+- `detector_data` 必须存在且为二维数组。
+
+它不检查计数时间是否为正数、monitor 计数是否非负、矩阵是否严格为 128×128，也不判断实验值是否具有科学合理性。这些约束若被确定，应通过独立修改和测试加入，不能假设当前模型已经执行。
+
+### 4.2 `IqCurve`：不可变的一维归约结果
+
+正式模型位于 [`models/iq_curve.py`](../src/sans_reduction/models/iq_curve.py)。它表示二维探测器数据完成归约和径向平均后的一条结果曲线。
+
+| 字段 | 类型 | 约束 |
+|---|---|---|
+| `source_scan_id` | `str` | 非空 |
+| `q` | 一维 `float64` 数组 | 非空、有限、非负、严格递增 |
+| `intensity` | 一维 `float64` 数组 | 有限；允许负值 |
+| `uncertainty` | 一维 `float64` 数组 | 有限且非负 |
+| `n_pixels` | 一维 `int64` 数组 | 整数且非负 |
+| `q_unit` | `str` | 默认 `1/angstrom`，非空 |
+| `intensity_unit` | `str` | 默认 `relative`，非空 |
+| `metadata` | `Mapping[str, Any]` | 用于小型结果元数据 |
+
+四个数组必须等长，每个位置共同描述一个 q-bin。`len(curve)` 返回有效 q-bin 数量。
+
+`IqCurve` 采用冻结数据类，并对输入数组执行防御性复制和只读设置。这保证后续 Writer、绘图或拟合代码不能意外改变已经生成的科学结果。`metadata` 也会深拷贝并冻结顶层映射。
+
+`metadata` 预期保存配置快照、相关 Scan ID、归一化方式和绝对标定状态等小型、可序列化信息。当前构造器只验证其为 `Mapping`，尚未逐项验证 JSON 兼容性，因此写入者仍需负责最终序列化检查。
+
+### 4.3 模型之间的边界
+
+| 对象 | 表示什么 | 是否执行计算 | 创建后修改策略 |
+|---|---|---|---|
+| `Scan` | 原始测量事实 | 否 | 当前可变，但归约算法不应原地修改原始数据 |
+| `ReductionConfig` | 一次归约采用的完整参数 | 否 | 冻结，不可修改 |
+| `IqCurve` | 一次归约的最终一维结果 | 否 | 冻结，数组只读 |
+
+## 5. ASCII 输入与 JSON 输出
+
+### 5.1 ASCII Reader
+
+公共入口：
+
+```python
+from sans_reduction.io import read_ascii_scan
+
+scan = read_ascii_scan("data/sample.txt")
+```
+
+当前输入规则：
+
+1. 头部由 `key=value` 行组成。
+2. 头部行允许以 `#` 开头。
+3. 只包含 `#` 的分隔行表示矩阵开始。
+4. 不含 `=` 的头部行被忽略。
+5. 矩阵各行使用逗号分隔，并转换为 NumPy 数组。
+6. Reader 以只读模式打开原始文件，不得写回或清空实验数据。
+
+提升字段的转换失败会立即终止读取。其余头部值保持字符串形式。
+
+### 5.2 JSON Writer
+
+公共入口：
+
+```python
+from sans_reduction.io import write_scan_json
+
+write_scan_json(scan, "output/sample.json")
+```
+
+Writer 会按需创建输出目录，并将：
+
+- `datetime` 转换为 ISO 8601 字符串；
+- `motor_positions` 转换为 JSON 数组；
+- `detector_data` 转换为嵌套数组；
+- `parameters` 和 `processing_info` 保留为对象。
+
+当前 JSON 是 `Scan` 的交换和检查格式，不是最终的 `I(q)` 输出格式。
+
+## 6. `ReductionConfig` 配置契约
+
+[`ReductionConfig`](../src/sans_reduction/reduction/config.py) 表示一次归约已经解析完成的科学参数。它是冻结数据类，负责类型标准化、范围校验和字段依赖校验，不负责读取 YAML 或执行归约。
+
+### 6.1 几何参数
+
+| 字段 | 单位 | 必填 | 来源/默认值 |
+|---|---|---:|---|
+| `wavelength_angstrom` | Å | 是 | 用户显式输入；不同实验可能变化 |
+| `detector_distance_mm` | mm | 是 | `motor_positions[0] + detector_distance_offset_mm` |
+| `beam_center_x_pixel` | pixel | 是 | 外部束流寻心结果 |
+| `beam_center_y_pixel` | pixel | 是 | 外部束流寻心结果 |
+| `pixel_size_x_mm` | mm | 是 | CARR 谱仪默认 `5.0` |
+| `pixel_size_y_mm` | mm | 是 | CARR 谱仪默认 `5.0` |
+
+波长、距离和像素尺寸必须为大于零的有限实数。束流中心必须为有限实数，但不限制在当前探测器矩阵内。
+
+### 6.2 q 分箱与归一化
+
+| 字段 | 默认值 | 规则 |
+|---|---|---|
+| `q_min_inv_angstrom` | `None` | 可只覆盖下限；非负 |
+| `q_max_inv_angstrom` | `None` | 可只覆盖上限；必须大于零 |
+| `q_bin_count` | `128` | 整数且至少为 2 |
+| `q_binning` | `log` | `log` 或 `linear` |
+| `normalization_mode` | `monitor` | `monitor`、`time` 或 `none` |
+
+`q_min_inv_angstrom` 和 `q_max_inv_angstrom` 为手动覆盖项。`None` 表示对应边界应由后续 q-map 和有效像素范围自动确定。对数分箱时，显式的 q 下限不能为零。
+
+### 6.3 校正渠道
+
+以下字段已经定义，但对应科学算法尚未进入正式管线：
+
+| 开关/方法 | 默认值 | 相关标量 |
+|---|---:|---|
+| `subtract_blocked_beam` | `False` | 当前无标量字段 |
+| `subtract_dark_current` | `False` | 当前无标量字段 |
+| `apply_sensitivity` | `False` | 当前无标量字段 |
+| `apply_solid_angle` | `False` | 当前无标量字段 |
+| `apply_transmission` | `False` | `sample_transmission` |
+| `subtract_empty_cell` | `False` | 可结合 `empty_cell_transmission` |
+| `apply_thickness` | `False` | `sample_thickness_cm` |
+| `absolute_scale_method` | `none` | `absolute_scale_factor` 用于 `factor` |
+
+当前条件依赖为：
+
+- 启用 transmission 校正时必须提供 `sample_transmission`。
+- 同时启用 transmission 和 empty-cell subtraction 时必须提供 `empty_cell_transmission`。
+- 启用厚度校正时必须提供 `sample_thickness_cm`。
+- `absolute_scale_method=factor` 时必须提供 `absolute_scale_factor`。
+
+上述可选标量必须是大于零的有限实数。模型当前允许略大于 1 的 transmission 值，因为是否施加更严格的科学范围限制尚未确定。
+
+## 7. 配置来源与解析
+
+配置读取入口位于 [`io/config_reader.py`](../src/sans_reduction/io/config_reader.py)：
+
+```python
+from sans_reduction.io import read_reduction_config
+
+config = read_reduction_config(
+    "config/reduction.yaml",
+    scan=scan,
+    beam_center=(63.5, 63.5),
+    overrides={"q_bin_count": 256},
+)
+```
+
+### 7.1 来源优先级
+
+配置按从低到高的优先级合并：
+
+```mermaid
+flowchart LR
+    A["谱仪固定 YAML"] --> B["用户 YAML"]
+    B --> C["显式 overrides"]
+    C --> D["加入 Scan 派生距离"]
+    D --> E["注入束流中心"]
+    E --> F["ReductionConfig 校验"]
+```
+
+即：
+
+```text
+instrument YAML < user YAML < explicit overrides
+```
+
+高优先级来源会覆盖低优先级同名字段。对于可选字段，高优先级显式 `null` 会清除低优先级的值。
+
+### 7.2 谱仪固定配置
+
+默认文件为 [`resources/instruments/carr.yaml`](../src/sans_reduction/resources/instruments/carr.yaml)，当前只包含：
+
+```yaml
+pixel_size_x_mm: 5.0
+pixel_size_y_mm: 5.0
+```
+
+仅当参数由硬件设计决定，并且不会随实验、样品台安装或标定周期变化时，才应放入谱仪固定配置。
+
+### 7.3 用户配置
+
+模板位于 [`config/reduction.yaml`](../config/reduction.yaml)，用于一次实验或一次归约任务。以下字段必须由用户填写：
+
+- `wavelength_angstrom`
+- `detector_distance_offset_mm`
+
+`detector_distance_offset_mm` 定义为：
+
+```text
+实际样品—探测器距离 - motor_positions[0]
+```
+
+因此解析时：
+
+```text
+detector_distance_mm
+= scan.motor_positions[0]
++ detector_distance_offset_mm
+```
+
+偏移量可能为正或负。样品台重新安装后应重新标定。硬脂酸银标样的具体标定算法尚未实现。
+
+### 7.4 派生字段不能覆盖
+
+以下字段不允许出现在谱仪 YAML、用户 YAML 或显式 `overrides` 中：
+
+- `detector_distance_mm`
+- `beam_center_x_pixel`
+- `beam_center_y_pixel`
+
+它们必须分别由 Scan 与标定偏移量计算，或通过 `beam_center` 参数注入。这样可以避免用户配置与测量事实、寻心结果产生多个相互冲突的来源。
+
+### 7.5 配置错误策略
+
+配置读取器会拒绝：
+
+- 不存在或不是文件的路径；
+- 非 `.yaml`/`.yml` 文件；
+- 语法非法的 YAML；
+- 顶层不是 mapping 的 YAML；
+- 未知字段和拼写错误；
+- 派生字段的外部覆盖；
+- 缺失的距离偏移量；
+- 缺失的 `scan.motor_positions[0]`；
+- 非二元或包含非有限值的束流中心；
+- 无法构成有效 `ReductionConfig` 的最终配置。
+
+读取器复制 `overrides`，不会修改调用者传入的映射。
+
+## 8. 科学和坐标约定
+
+### 8.1 探测器坐标
+
+探测器数组按 NumPy 约定访问：
+
+```python
+detector_data[y, x]
+```
+
+- 左上像素中心为 `(x=0, y=0)`。
+- 束流中心允许亚像素坐标。
+- 探测器横向移动后，束流中心可能位于数组范围外，因此 `beam_center_x_pixel` 和 `beam_center_y_pixel` 不应被限制在 `0–127`。
+
+### 8.2 电机位置
+
+- `motor_positions[0]`：探测器沿入射束方向的位置，单位 mm，用于求样品—探测器距离。
+- `motor_positions[1]`：探测器横向位置，当前不直接进入 q 计算；横向移动通过改变束流中心相对探测器的位置扩展可覆盖 q 范围。
+- 其他电机位置当前保留在元组中，但尚未定义正式计算语义。
+
+### 8.3 monitor 与计数时间
+
+monitor 是位于前端、探测效率较低的中子监测探测器。`monitor_counts` 用于对入射束流进行归一化，以降低来流波动的影响；它不是样品散射强度。
+
+`monitor_counts` 和 `count_time` 均来自 ASCII 头部，属于测量事实，不放入用户 YAML。`normalization_mode` 决定后续归约算法选择 monitor、time 或不归一化。
+
+### 8.4 q 范围
+
+默认 q 范围应由 q-map 中有效、有限的探测器像素自动确定。当前版本尚未实现 q-map，也没有 beamstop mask，因此配置中的空 q 边界只是对后续自动计算的明确约定。
+
+用户可以只覆盖 q 下限、只覆盖 q 上限或同时覆盖两者。后续实现必须将手动边界与自动覆盖范围一致地合并，并明确处理越界情况。
+
+## 9. 公共 API 与当前工作流
+
+当前正式导出接口包括：
+
+```python
+from sans_reduction.models import Scan, IqCurve
+from sans_reduction.reduction import ReductionConfig
+from sans_reduction.io import (
+    DEFAULT_INSTRUMENT_CONFIG_PATH,
+    read_ascii_scan,
+    read_config_mapping,
+    read_reduction_config,
+    write_scan_json,
+)
+```
+
+当前可执行的组合流程为：
+
+```python
+from sans_reduction.io import (
+    read_ascii_scan,
+    read_reduction_config,
+    write_scan_json,
+)
+
+scan = read_ascii_scan("data/sample.txt")
+
+config = read_reduction_config(
+    "config/reduction.yaml",
+    scan=scan,
+    beam_center=(63.5, 63.5),
+)
+
+write_scan_json(scan, "output/sample.json")
+```
+
+这里构造出的 `config` 尚未被正式 reduction pipeline 消费。当前不存在稳定的 `reduce_scan()` 公共接口，不应在下游代码中自行假定其函数签名。
+
+### 9.1 CLI
+
+已实现的命令：
+
+```powershell
+sans-reduce convert <input.txt> -o <output.json>
+```
+
+`sans-reduce reduce` 目前只是占位入口，会记录“尚未实现”的警告，不会生成 `I(q)`。
+
+## 10. 异常处理原则
+
+开发新模块时应保持以下规则：
+
+1. 类型不符合接口契约时使用 `TypeError`。
+2. 类型正确但数值、格式或字段组合非法时使用 `ValueError`。
+3. 文件不存在时使用 `FileNotFoundError`。
+4. 不静默修复损坏的科学元数据。
+5. 不用默认值掩盖必须由实验或标定提供的数据。
+6. 构造成功的数据对象必须满足其结构不变量。
+7. 科学合理性校验与数据结构校验应明确分层。
+8. 包装底层异常时应保留字段名或配置来源，便于定位错误。
+
+## 11. 测试策略
+
+### 11.1 当前测试分层
+
+| 测试文件 | 覆盖范围 |
+|---|---|
+| `test_ascii_reader.py` | 头部、矩阵、字段提升、时间和非法输入 |
+| `test_json_writer.py` | Scan JSON 结构和目录创建 |
+| `test_io_pipeline.py` | ASCII → Scan → JSON 集成流程 |
+| `test_iq_curve.py` | IqCurve 类型、不变量和不可变性 |
+| `test_reduction_config.py` | 配置默认值、范围和条件依赖 |
+| `test_config_reader.py` | YAML 解析、来源优先级和派生参数 |
+
+真实 Silver 文件用于 Reader 行为验证。将来实现科学算法后，还必须增加具有已知结果的科学回归数据，不能只验证“程序没有报错”。
+
+### 11.2 模块完成标准
+
+一个功能分支合并前至少应满足：
+
+- 新行为具有对应的单元测试；
+- 跨模块行为具有必要的集成测试；
+- 相关测试和完整测试通过；
+- `git diff --check` 通过；
+- 工作区不包含测试临时文件；
+- 公共接口、单位或配置来源变化已同步更新本文档；
+- 未将 `reference/` 中的代码重新引入正式依赖。
+
+推荐运行：
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest test -q `
+  --basetemp=output\pytest-run -p no:cacheprovider
+
+git diff --check
+git status
+```
+
+## 12. 开发和 Git 工作流
+
+本项目采用“一个稳定主分支 + 短期主题分支”的轻量策略。
+
+### 12.1 分支规则
+
+- `master` 是唯一长期分支，应保持可安装和测试通过。
+- 开始具体任务时，从最新 `master` 创建一个短期分支。
+- 一个分支只处理一个主题。
+- 不长期维护 `develop`、`release` 或 `hotfix` 分支。
+- 未验证的科研算法优先使用 `experiment/` 分支。
+- 完成并测试后，以 `--ff-only` 合并回 `master`。
+- 合并后使用 `git branch -d` 安全删除本地主题分支。
+
+推荐前缀：
+
+| 前缀 | 用途 | 示例 |
+|---|---|---|
+| `feature/` | 新功能 | `feature/q-mapping` |
+| `fix/` | Bug 修复 | `fix/ascii-parser` |
+| `refactor/` | 不以新增功能为目标的结构调整 | `refactor/config-fields` |
+| `test/` | 独立测试建设 | `test/reduction-regression` |
+| `docs/` | 文档 | `docs/developer-guide` |
+| `experiment/` | 尚未完成科学验证的算法 | `experiment/silver-calibration` |
+| `chore/` | 工程维护 | `chore/add-ci` |
+
+### 12.2 Commit 约定
+
+提交信息使用中文 Conventional Commits：
+
+```text
+<type>(<scope>): <中文描述>
+```
+
+示例：
+
+```text
+feat(reduction): 实现像素到 q 的映射
+fix(io): 修复缺失头字段时的错误信息
+test(config): 增加配置来源优先级测试
+docs: 更新开发者技术指南
+```
+
+公开接口发生不兼容变化时使用 `!`，并在正文说明迁移方法：
+
+```text
+refactor(scan)!: 调整 Scan 公共字段
+```
+
+## 13. 关键设计决策
+
+### 13.1 不完全扁平化 ASCII 头部
+
+完整扁平化会把不稳定、可能包含空格或发生命名冲突的仪器字段扩散到 `Scan` schema。当前选择“核心字段提升 + 扩展字典”，既为计算字段提供类型和 IDE 支持，又保留仪器格式的扩展能力。
+
+### 13.2 只保留一个正式 `Scan`
+
+旧的 `sans_reduction.scan.Scan` 与当前 IO 管线不兼容，并曾将绘图依赖带入数据模型。该实现已经退出正式包。`EfficiencyCalibrator.py` 和 `plot.py` 被移到 `reference/`，仅供重新设计时参考。
+
+### 13.3 配置与测量事实分离
+
+波长、归约选择和标定偏移属于配置；monitor 计数、计数时间和电机位置属于 Scan；实际距离和束流中心属于派生结果。分离来源可以避免相同物理量被多个文件重复定义。
+
+### 13.4 配置和结果采用不可变设计
+
+归约开始后修改配置，或在输出阶段修改结果数组，都会破坏可重复性。因此 `ReductionConfig` 被冻结，`IqCurve` 同时冻结字段和数组。计算模块应创建新的中间数组和结果对象，而不是修改已有结果。
+
+### 13.5 参考实现与正式代码隔离
+
+历史代码可以保留算法思路，但若继续位于正式包中，会造成错误导入、伪公共 API 和 pytest 收集问题。重新实现效率校准或绘图时，应基于当前模型和测试体系重新设计，而不是直接复制回 `src/`。
+
+## 14. 后续开发顺序
+
+建议按依赖关系逐步实现：
+
+1. **束流中心模块**：默认使用直接束数据，输出 `(x_pixel, y_pixel)`。
+2. **距离标定模块**：使用硬脂酸银标样求 `detector_distance_offset_mm`。
+3. **q-map 模块**：根据波长、距离、像素尺寸和束流中心计算每个像素的 q。
+4. **q 范围解析**：结合探测器有效覆盖范围和可选手动边界。
+5. **归一化模块**：实现 monitor、time 和 none 三种模式。
+6. **基础 mask 与校正管线**：逐项实现已预留开关，明确顺序和误差传播。
+7. **径向平均模块**：计算 q-bin 中心、`I(q)`、不确定度和有效像素数。
+8. **结果构造和 Writer**：生成 `IqCurve` 并定义稳定的 I(q) 文件格式。
+9. **reduction pipeline**：提供统一、可测试的 `reduce_scan()` 类公共入口。
+10. **CLI 接入**：让 `sans-reduce reduce` 调用正式 pipeline。
+
+每个科学算法进入 `master` 前，除软件单元测试外，还应有已知标准样品或可信参考实现的结果对比。
+
+## 15. 文档维护规则
+
+以下变化必须同步更新本文档：
+
+- 公共导入路径或函数签名变化；
+- `Scan`、`IqCurve` 或 `ReductionConfig` 字段变化；
+- 单位、坐标或时间约定变化；
+- 配置来源和优先级变化；
+- 新校正算法从“预留”变为“已实现”；
+- CLI 行为变化；
+- 测试门槛或 Git 工作流变化。
+
+README 应继续面向安装和最终用户使用；本文档负责开发者所需的架构、接口、不变量和设计理由。算法公式、标定实验过程或文件格式变得足够复杂后，应在 `docs/` 下拆分专题文档，并从本文档链接过去。
