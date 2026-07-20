@@ -16,24 +16,28 @@ class ReductionConfig:
 
     Pixel coordinates follow NumPy array indexing: ``detector_data[y,x]``.
     The centre of the top-left pixel is ``(0,0)``, and sub-pixel beam-centre
-    coordinates are permitted.
+    coordinates are permitted.  The q-range fields are optional manual
+    overrides; ``None`` leaves that boundary to detector-coverage calculation
+    in the reduction pipeline.
     """
 
     wavelength_angstrom: float
     detector_distance_mm: float
-    pixel_size_x_mm: float
-    pixel_size_y_mm: float
     beam_center_x_pixel: float
     beam_center_y_pixel: float
 
-    q_min_inv_angstrom: float
-    q_max_inv_angstrom: float
-    q_bin_count: int
-    q_binning: str
+    pixel_size_x_mm: float = 5.0
+    pixel_size_y_mm: float = 5.0
 
-    normalization_mode: str
+    q_min_inv_angstrom: Optional[float] = None
+    q_max_inv_angstrom: Optional[float] = None
+    q_bin_count: int = 128
+    q_binning: str = "log"
+
+    normalization_mode: str = "monitor"
 
     subtract_blocked_beam: bool = False
+    subtract_dark_current: bool = False
     apply_sensitivity: bool = False
     apply_solid_angle: bool = False
     apply_transmission: bool = False
@@ -61,6 +65,7 @@ class ReductionConfig:
     })
     _BOOLEAN_FIELDS: ClassVar[tuple] = (
         "subtract_blocked_beam",
+        "subtract_dark_current",
         "apply_sensitivity",
         "apply_solid_angle",
         "apply_transmission",
@@ -89,10 +94,10 @@ class ReductionConfig:
         beam_center_y = self._as_finite_float(
             "beam_center_y_pixel", self.beam_center_y_pixel
         )
-        q_min = self._as_finite_float(
+        q_min = self._as_optional_finite_float(
             "q_min_inv_angstrom", self.q_min_inv_angstrom
         )
-        q_max = self._as_finite_float(
+        q_max = self._as_optional_finite_float(
             "q_max_inv_angstrom", self.q_max_inv_angstrom
         )
         q_bin_count = self._as_bin_count(self.q_bin_count)
@@ -137,9 +142,11 @@ class ReductionConfig:
             if value <= 0:
                 raise ValueError(f"{name} must be greater than zero.")
 
-        if q_min < 0:
+        if q_min is not None and q_min < 0:
             raise ValueError("q_min_inv_angstrom must be non-negative.")
-        if q_max <= q_min:
+        if q_max is not None and q_max <= 0:
+            raise ValueError("q_max_inv_angstrom must be greater than zero.")
+        if q_min is not None and q_max is not None and q_max <= q_min:
             raise ValueError(
                 "q_max_inv_angstrom must be greater than "
                 "q_min_inv_angstrom."
@@ -202,6 +209,16 @@ class ReductionConfig:
         if not math.isfinite(value):
             raise ValueError(f"{name} must be finite.")
         return value
+
+    @classmethod
+    def _as_optional_finite_float(
+            cls,
+            name: str,
+            value: Optional[Real]
+    ) -> Optional[float]:
+        if value is None:
+            return None
+        return cls._as_finite_float(name, value)
 
     @classmethod
     def _as_optional_positive_float(

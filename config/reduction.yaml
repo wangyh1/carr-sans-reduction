@@ -1,0 +1,35 @@
+# User configuration for one SANS reduction.
+
+# Required: the incident-neutron wavelength can change between experiments.
+wavelength_angstrom: null
+
+# Required: recalibrate after reinstalling the sample stage.
+# Definition: actual sample-to-detector distance minus motor_positions[0].
+detector_distance_offset_mm: null
+
+# Optional manual q-range limits. Null means use the detector coverage derived
+# from the q-map. Beamstop masking is not included in the current version.
+q_min_inv_angstrom: null
+q_max_inv_angstrom: null
+
+# Optional reduction choices and their project defaults.
+q_bin_count: 128
+q_binning: log
+normalization_mode: monitor
+
+# Reserved correction channels. The corresponding algorithms are not yet part
+# of the first reduction pipeline.
+subtract_blocked_beam: false
+subtract_dark_current: false
+apply_sensitivity: false
+apply_solid_angle: false
+apply_transmission: false
+subtract_empty_cell: false
+apply_thickness: false
+absolute_scale_method: none
+
+# Optional scalar correction parameters. Leave null while disabled.
+sample_transmission: null
+empty_cell_transmission: null
+sample_thickness_cm: null
+absolute_scale_factor: null

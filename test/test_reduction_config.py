@@ -14,15 +14,8 @@ def make_config(**overrides):
     values = {
         "wavelength_angstrom": 5.0,
         "detector_distance_mm": 4000.0,
-        "pixel_size_x_mm": 5.0,
-        "pixel_size_y_mm": 5.0,
         "beam_center_x_pixel": 63.5,
         "beam_center_y_pixel": 63.5,
-        "q_min_inv_angstrom": 0.005,
-        "q_max_inv_angstrom": 0.3,
-        "q_bin_count": 100,
-        "q_binning": "linear",
-        "normalization_mode": "monitor",
     }
     values.update(overrides)
     return ReductionConfig(**values)
@@ -33,9 +26,14 @@ def test_valid_minimal_config():
 
     assert config.wavelength_angstrom == 5.0
     assert config.beam_center_x_pixel == 63.5
-    assert config.q_bin_count == 100
-    assert config.q_binning == "linear"
+    assert config.pixel_size_x_mm == 5.0
+    assert config.pixel_size_y_mm == 5.0
+    assert config.q_min_inv_angstrom is None
+    assert config.q_max_inv_angstrom is None
+    assert config.q_bin_count == 128
+    assert config.q_binning == "log"
     assert config.normalization_mode == "monitor"
+    assert config.subtract_dark_current is False
     assert config.absolute_scale_method == "none"
     assert config.sample_transmission is None
 
@@ -120,11 +118,31 @@ def test_beam_center_range_is_deferred_to_pipeline_validation():
 
 
 @pytest.mark.parametrize(
+    "overrides",
+    [
+        {"q_min_inv_angstrom": 0.01},
+        {"q_max_inv_angstrom": 0.2},
+    ],
+)
+def test_manual_q_range_can_override_only_one_boundary(overrides):
+    config = make_config(**overrides)
+
+    for field_name, expected in overrides.items():
+        assert getattr(config, field_name) == expected
+
+
+@pytest.mark.parametrize(
     ("overrides", "message"),
     [
         ({"q_min_inv_angstrom": -0.001}, "non-negative"),
-        ({"q_min_inv_angstrom": 0.3}, "greater than"),
-        ({"q_max_inv_angstrom": 0.005}, "greater than"),
+        ({"q_max_inv_angstrom": 0.0}, "greater than zero"),
+        (
+            {
+                "q_min_inv_angstrom": 0.3,
+                "q_max_inv_angstrom": 0.2,
+            },
+            "greater than",
+        ),
         (
             {"q_min_inv_angstrom": 0.0, "q_binning": "log"},
             "greater than zero for log binning",
@@ -174,6 +192,7 @@ def test_choice_fields_must_be_strings(field_name):
     "field_name",
     [
         "subtract_blocked_beam",
+        "subtract_dark_current",
         "apply_sensitivity",
         "apply_solid_angle",
         "apply_transmission",

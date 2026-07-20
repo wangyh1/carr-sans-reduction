@@ -1,0 +1,187 @@
+"""Read and resolve YAML configuration for SANS reduction."""
+
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import fields
+from numbers import Real
+from pathlib import Path
+from typing import Any, Dict, Optional, Tuple, Union
+
+import yaml
+
+from sans_reduction.models import Scan
+from sans_reduction.reduction import ReductionConfig
+
+
+DEFAULT_INSTRUMENT_CONFIG_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "resources"
+    / "instruments"
+    / "carr.yaml"
+)
+
+_DERIVED_CONFIG_FIELDS = frozenset({
+    "detector_distance_mm",
+    "beam_center_x_pixel",
+    "beam_center_y_pixel",
+})
+_READER_ONLY_FIELDS = frozenset({
+    "detector_distance_offset_mm",
+})
+_CONFIG_FIELDS = frozenset(
+    item.name for item in fields(ReductionConfig) if item.init
+)
+_INPUT_FIELDS = (_CONFIG_FIELDS - _DERIVED_CONFIG_FIELDS) | _READER_ONLY_FIELDS
+
+
+def read_config_mapping(path: Union[str, Path]) -> Dict[str, Any]:
+    """Read one YAML file as a configuration mapping.
+
+    Empty YAML files are treated as empty mappings.  The function performs
+    only syntax and top-level structure checks; scientific validation is
+    delegated to :class:`ReductionConfig` after all sources are merged.
+    """
+
+    config_path = Path(path)
+    if not config_path.exists():
+        raise FileNotFoundError(f"Configuration file not found: {config_path}")
+    if not config_path.is_file():
+        raise ValueError(f"Configuration path is not a file: {config_path}")
+    if config_path.suffix.casefold() not in {".yaml", ".yml"}:
+        raise ValueError(
+            f"Configuration file must use .yaml or .yml: {config_path}"
+        )
+
+    try:
+        with config_path.open("r", encoding="utf-8") as file:
+            values = yaml.safe_load(file)
+    except yaml.YAMLError as error:
+        raise ValueError(
+            f"Invalid YAML configuration: {config_path}"
+        ) from error
+
+    if values is None:
+        return {}
+    if not isinstance(values, Mapping):
+        raise TypeError(
+            f"YAML configuration must contain a mapping at the top level: "
+            f"{config_path}"
+        )
+    return dict(values)
+
+
+def read_reduction_config(
+        config_path: Union[str, Path],
+        *,
+        scan: Scan,
+        beam_center: Sequence,
+        instrument_config_path: Union[str, Path] = (
+            DEFAULT_INSTRUMENT_CONFIG_PATH
+        ),
+        overrides: Optional[Mapping] = None,
+) -> ReductionConfig:
+    """Resolve one immutable :class:`ReductionConfig`.
+
+    Values are merged in this order, from lowest to highest priority:
+
+    ``instrument YAML < user YAML < explicit overrides``.
+
+    The sample-to-detector distance is derived as
+    ``scan.motor_positions[0] + detector_distance_offset_mm``.  Beam-centre
+    coordinates are supplied by the direct-beam centring step and cannot be
+    overridden by YAML in this first implementation.
+    """
+
+    if not isinstance(scan, Scan):
+        raise TypeError("scan must be a Scan object.")
+    if overrides is not None and not isinstance(overrides, Mapping):
+        raise TypeError("overrides must be a mapping or None.")
+
+    instrument_values = read_config_mapping(instrument_config_path)
+    user_values = read_config_mapping(config_path)
+    override_values = {} if overrides is None else dict(overrides)
+
+    _validate_input_fields(instrument_values, instrument_config_path)
+    _validate_input_fields(user_values, config_path)
+    _validate_input_fields(override_values, "explicit overrides")
+
+    resolved_values: Dict[str, Any] = {}
+    resolved_values.update(instrument_values)
+    resolved_values.update(user_values)
+    resolved_values.update(override_values)
+
+    if "detector_distance_offset_mm" not in resolved_values:
+        raise ValueError(
+            "detector_distance_offset_mm is required to resolve the "
+            "sample-to-detector distance."
+        )
+    distance_offset = _as_finite_float(
+        "detector_distance_offset_mm",
+        resolved_values.pop("detector_distance_offset_mm"),
+    )
+
+    if scan.motor_positions is None or len(scan.motor_positions) < 1:
+        raise ValueError(
+            "scan.motor_positions must contain the detector position along "
+            "the incident-beam direction."
+        )
+    detector_motor_position = _as_finite_float(
+        "scan.motor_positions[0]",
+        scan.motor_positions[0],
+    )
+    detector_distance = detector_motor_position + distance_offset
+
+    beam_center_x, beam_center_y = _as_beam_center(beam_center)
+    resolved_values.update({
+        "detector_distance_mm": detector_distance,
+        "beam_center_x_pixel": beam_center_x,
+        "beam_center_y_pixel": beam_center_y,
+    })
+
+    try:
+        return ReductionConfig(**resolved_values)
+    except (TypeError, ValueError) as error:
+        raise type(error)(
+            f"Invalid resolved reduction configuration: {error}"
+        ) from error
+
+
+def _validate_input_fields(values: Mapping, source: Any) -> None:
+    unknown_fields = set(values) - _INPUT_FIELDS
+    if unknown_fields:
+        names = ", ".join(sorted(repr(name) for name in unknown_fields))
+        raise ValueError(
+            f"Unknown or derived configuration field(s) in {source}: {names}."
+        )
+
+
+def _as_finite_float(name: str, value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, Real):
+        raise TypeError(f"{name} must be a real number.")
+    value = float(value)
+    if not math.isfinite(value):
+        raise ValueError(f"{name} must be finite.")
+    return value
+
+
+def _as_beam_center(beam_center: Sequence) -> Tuple[float, float]:
+    if (
+        isinstance(beam_center, (str, bytes))
+        or not isinstance(beam_center, Sequence)
+        or len(beam_center) != 2
+    ):
+        raise TypeError(
+            "beam_center must be a two-value sequence in (x_pixel, y_pixel) "
+            "order."
+        )
+    return (
+        _as_finite_float("beam_center[0]", beam_center[0]),
+        _as_finite_float("beam_center[1]", beam_center[1]),
+    )
+
+
+__all__ = [
+    "DEFAULT_INSTRUMENT_CONFIG_PATH",
+    "read_config_mapping",
+    "read_reduction_config",
+]

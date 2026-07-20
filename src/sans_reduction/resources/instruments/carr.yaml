@@ -1,0 +1,5 @@
+# Fixed hardware parameters for the current CARR SANS detector.
+# Installation-dependent calibration values do not belong in this file.
+
+pixel_size_x_mm: 5.0
+pixel_size_y_mm: 5.0
