@@ -1,175 +1,320 @@
-# CARR堆中子小角散射（SANS）谱仪数据处理软件
+# CARR SANS Reduction
 
-Author：王禹皓 Yuhao WANG (2540993941@qq.com)
-> 将CARR堆SANS谱仪上得到的原始探测器数据批量处理为 I(q) 曲线。
+面向 CARR 堆中子小角散射（SANS）谱仪的 Python 数据处理工具。
 
-## 功能特性
+项目计划将谱仪产生的 ASCII 原始探测器数据转换为可追溯的一维 `I(q)` 曲线。目前仍处于早期开发阶段，已经完成原始文件读取、`Scan` 数据建模、JSON 归档和归约配置解析；q 映射、径向平均和完整科学归约尚未实现。
 
-<!-- TODO: 列出已实现/计划实现的功能 -->
-- 解析原始 txt 数据文件（头文件参数 + 128×128 探测器矩阵）
-- 计算 q 值并进行径向平均，输出 I(q) 曲线
-- 支持命令行调用（sans-reduce）
-- TODO: 背景扣除 / mask / 透过率校正（如适用）
+> [!IMPORTANT]
+> 当前版本不能生成正式的 `I(q)` 结果，也不应直接用于发表数据或正式实验结论。现阶段可用功能主要用于检查、结构化和归档原始测量数据。
+
+## 当前状态
+
+| 功能 | 状态 |
+|---|---|
+| 读取 ASCII 头部和二维探测器矩阵 | 已实现 |
+| 将关键测量参数转换为明确类型 | 已实现 |
+| 将 `Scan` 输出为 JSON | 已实现 |
+| 读取谱仪配置和用户 YAML | 已实现 |
+| 解析归约参数来源并生成 `ReductionConfig` | 已实现 |
+| `IqCurve` 结果数据模型 | 已实现 |
+| 束流中心确定 | 开发中 |
+| 样品—探测器距离标定 | 开发中 |
+| pixel-to-q 映射 | 尚未实现 |
+| monitor/time 归一化 | 尚未实现 |
+| 径向平均和不确定度传播 | 尚未实现 |
+| 背景、透射率和灵敏度等校正 | 尚未实现 |
+| `I(q)` 文件输出 | 尚未实现 |
+
+当前可用数据流：
+
+```text
+ASCII 原始文件 → Scan → JSON
+```
+
+目标数据流：
+
+```text
+ASCII 原始文件
+→ Scan
+→ 归一化和科学校正
+→ pixel-to-q 映射
+→ 径向平均
+→ IqCurve
+→ I(q) 输出
+```
+
+## 环境要求
+
+- Python 3.9 或更高版本
+
+主要 Python 依赖：
+
+- NumPy
+- SciPy
+- Matplotlib
+- PyYAML
 
 ## 安装
 
-### 环境要求
+项目尚未发布到 PyPI，需要从源代码安装。
 
-- Python `>=` 3.9
-
-### 安装步骤
- 
 ```bash
-git clone <TODO: 仓库地址>
+git clone https://github.com/your-account/carr-sans-reduction.git
 cd carr-sans-reduction
-pip install -e .
+python -m pip install -e .
 ```
- 
-`-e`（editable 模式）安装后，代码修改会立即生效，不用重新安装，适合开发阶段。给同组人用时也可以去掉 `-e` 做正式安装。
- 
-## 使用示例
- 
-### 命令行调用
- 
-```bash
-sans-reduce <输入文件路径> -o <输出文件路径>
-```
- 
-例如：
- 
-```bash
-sans-reduce data/sample_raw.txt -o outputs/sample_Iq.txt
-```
- 
-<!-- TODO: 根据实际CLI参数补充示例，比如批处理整个文件夹、自定义bin数量、指定mask文件等 -->
 
-### 日志
- 
-默认输出 INFO 级别日志到终端（stderr，不影响 stdout 输出）。排查问题时可以加 `-v` 输出更详细的 DEBUG 日志，也可以用 `--log-file` 把日志同时写入文件，方便批处理时回溯某次运行记录：
- 
-```bash
-sans-reduce data/sample_raw.txt -o outputs/sample_Iq.txt -v --log-file logs/run.log
-```
- 
-查看所有可用参数：
- 
+`-e` 表示 editable 安装，适合当前开发阶段。安装后可以使用：
+
 ```bash
 sans-reduce --help
 ```
- 
-## 输入文件格式
- 
-<!-- TODO: 按实际确定的格式填写 -->
- 
-原始数据文件为 `.txt` 格式，结构如下：
- 
-1. **头部**（第 1–N 行）：键值对形式，每行一个参数
-```
-   wavelength = TODO（单位）
-   sample_detector_distance = TODO（单位）
-   beam_center_x = TODO
-   beam_center_y = TODO
-   pixel_size = TODO（单位）
-```
-2. **数据矩阵**（第 N+1 行起）：128 × 128 个数值，TODO（分隔符说明，例如空格/逗号分隔）
-## 输出文件格式
- 
-<!-- TODO: 按实际确定的格式填写 -->
- 
-输出为 `.txt` / `.csv` 文件，包含以下列：
- 
-| 列名 | 说明     | 单位            |
-|------|----------|-----------------|
-| q    | 散射矢量 | TODO（如 Å⁻¹）  |
-| I    | 散射强度 | TODO            |
-| dI   | 强度误差 | TODO（如适用）  |
- 
-## 项目结构
- 
-```
-src/sans_reduction/
-├── cli.py          # 命令行入口
-├── io.py           # 文件读写
-├── reduction.py    # 核心算法：q计算、径向平均
-└── corrections.py  # 背景/mask等校正
-```
- 
-## 依赖
- 
-详见 `pyproject.toml`，主要依赖：
- 
-- numpy
-- scipy
-- matplotlib
-## 开发 / 测试
- 
+
+检查安装版本：
+
 ```bash
-pip install -e ".[dev]"
-pytest
+python -c "import sans_reduction; print(sans_reduction.__version__)"
 ```
- 
+
+## 快速开始
+
+### 将 ASCII 原始文件转换为 JSON
+
+```bash
+sans-reduce convert data/sample.txt -o output/sample.json
+```
+
+该命令执行：
+
+1. 读取 ASCII 头部；
+2. 提取关键测量参数；
+3. 读取二维探测器矩阵；
+4. 构造并校验 `Scan`；
+5. 将 `Scan` 写入 JSON。
+
+这一步是原始数据结构化归档，不是 SANS 归约。
+
+### 查看命令帮助
+
+```bash
+sans-reduce --help
+sans-reduce convert --help
+```
+
+命令帮助中已经预留 `reduce` 子命令，但当前尚未实现归约流程，请勿用于生成实验结果。
+
+## 日志
+
+默认情况下，INFO 级别日志写入终端的标准错误流。
+
+启用 DEBUG 日志：
+
+```bash
+sans-reduce -v convert data/sample.txt -o output/sample.json
+```
+
+同时将日志写入文件：
+
+```bash
+sans-reduce --log-file logs/convert.log convert data/sample.txt -o output/sample.json
+```
+
+`-v` 和 `--log-file` 是全局选项，应放在 `convert` 子命令之前。
+
+## 输入文件格式
+
+原始数据为 ASCII 文本文件，由头部和二维探测器矩阵组成。CARR SANS 当前数据通常包含 128×128 个探测器像素。
+
+### 头部
+
+头部使用 `key=value`，允许每行以 `#` 开头。以下是格式示例：
+
+```text
+# date = 2026/5/14
+# time = 1:28:31
+# experiment = Example experiment
+# scan title = Sample_001
+# motor names = DTZ,DTX,Changer
+# motor positions = 499.994942,55.000000
+# count time = 28800.000
+# monitor counts = 7259931
+##############################
+174,197,214,227,...
+94,78,101,85,...
+...
+```
+
+只包含 `#` 的分隔行表示探测器矩阵开始。矩阵值使用逗号分隔。
+
+Reader 会将以下头字段提升为 `Scan` 的明确类型字段：
+
+| ASCII 键 | `Scan` 字段 | 类型 | 说明 |
+|---|---|---|---|
+| `date + time` | `end_time` | 带时区的 `datetime` | 实验结束时间，北京时间 UTC+08:00 |
+| `motor positions` | `motor_positions` | 两个整数 | 电机目标位置，单位 mm |
+| `count time` | `count_time` | 整数 | 测量计数时间，单位 s |
+| `monitor counts` | `monitor_counts` | 整数 | 入射束 monitor 计数 |
+
+其他头字段保持原始字符串形式，存入 `Scan.parameters`。
+
+仪器可能以小数形式输出名义上的整数设定值。Reader 会将电机位置在 `0.01 mm` 容差内归一化到最近整数，将计数时间在 `1e-6 s` 容差内归一化到最近整数。例如：
+
+```text
+499.994942,55.000000 mm → (500, 55) mm
+28800.000 s             → 28800 s
+```
+
+电机位置必须恰好包含两个数值。超过容差、日期和时间只出现一个，或者字段无法转换为正确类型时，Reader 会拒绝读取，避免静默修改真正的非整数数据。
+
+`Scan` 和 JSON 保存归一化后的整数；原始小数读回值只保留在原始 ASCII 文件中，因此原始文件仍应作为实验记录长期保存。
+
+## JSON 输出
+
+`convert` 命令生成的 JSON 包含：
+
+| 字段 | 内容 |
+|---|---|
+| `scan_id` | 输入文件名去除扩展名 |
+| `source_file` | 原始文件路径 |
+| `end_time` | ISO 8601 格式的北京时间 |
+| `motor_positions` | 两个整数电机位置，单位 mm |
+| `count_time` | 整数测量计数时间，单位 s |
+| `monitor_counts` | monitor 计数 |
+| `parameters` | 未提升的头部元数据 |
+| `detector_data` | 二维探测器矩阵 |
+| `processing_info` | 后续处理信息 |
+
+JSON 文件主要用于检查解析结果和保存结构化 `Scan`。它不是最终的 `I(q)` 数据格式。
+
+## 归约配置
+
+项目将配置分为两类：
+
+- `src/sans_reduction/resources/instruments/carr.yaml`：随软件发布的 CARR 谱仪固定参数；
+- `config/reduction.yaml`：用户为一次实验或归约任务填写的参数。
+
+用户配置中至少需要提供：
+
+```yaml
+wavelength_angstrom: 5.0
+detector_distance_offset_mm: 3500.0
+```
+
+其中：
+
+- `wavelength_angstrom` 是本次实验的入射中子波长；
+- `detector_distance_offset_mm` 是“实际样品—探测器距离减去束流方向电机读数”的标定偏移量。
+
+配置优先级为：
+
+```text
+谱仪固定 YAML < 用户 YAML < 显式覆盖参数
+```
+
+实际样品—探测器距离由以下关系得到：
+
+```text
+detector_distance_mm
+= motor_positions[0]
++ detector_distance_offset_mm
+```
+
+其中 `motor_positions[0]` 使用 Reader 归一化后的整数毫米位置。
+
+束流中心由外部寻心步骤提供，不能在 YAML 中直接覆盖。配置解析 API 已经实现，但尚未接入 `sans-reduce reduce`。
+
+Python 调用示例：
+
+```python
+from sans_reduction.io import read_ascii_scan, read_reduction_config
+
+scan = read_ascii_scan("data/sample.txt")
+
+config = read_reduction_config(
+    "config/reduction.yaml",
+    scan=scan,
+    beam_center=(63.5, 63.5),
+)
+```
+
+## Python API
+
+当前正式导出的主要接口为：
+
+```python
+from sans_reduction.models import Scan, IqCurve
+from sans_reduction.reduction import ReductionConfig
+from sans_reduction.io import (
+    read_ascii_scan,
+    read_config_mapping,
+    read_reduction_config,
+    write_scan_json,
+)
+```
+
+这些接口仍处于 `0.x` 开发阶段，后续版本可能发生不兼容调整。
+
+## 常见问题
+
+### 为什么没有生成 I(q)？
+
+当前 `convert` 命令只负责将 ASCII 数据转换为结构化 `Scan` JSON。q 映射、归一化、径向平均和 `I(q)` Writer 尚未实现。
+
+### 为什么 `reduce` 命令没有输出？
+
+`reduce` 是为后续完整归约流程保留的命令入口，当前只会记录尚未实现的警告。
+
+### 为什么 `date` 和 `time` 不在 JSON 的 `parameters` 中？
+
+它们已经合并为带北京时间时区的顶级字段 `end_time`。
+
+### 为什么配置文件中不直接填写探测器距离和束流中心？
+
+探测器距离由电机位置和标定偏移量计算；束流中心来自寻心算法。禁止重复配置可以避免同一物理量出现相互冲突的来源。
+
+## 开发路线
+
+计划按以下顺序扩展：
+
+1. 束流中心确定；
+2. 硬脂酸银样品—探测器距离标定；
+3. pixel-to-q 映射；
+4. 自动 q 范围和手动边界覆盖；
+5. monitor/time 归一化；
+6. mask、背景、透射率和灵敏度等校正；
+7. 径向平均和不确定度传播；
+8. `IqCurve` 和 I(q) 文件输出；
+9. 完整 `reduce` 命令和批处理。
+
+## 开发和测试
+
+安装开发依赖：
+
+```bash
+python -m pip install -e ".[dev]"
+```
+
+运行完整测试：
+
+```bash
+python -m pytest test -q
+```
+
+架构、字段契约、配置来源、测试策略和 Git 工作流详见：
+
+- [开发者技术设计与实现指南](docs/developer-guide.md)
+
+历史效率校准和绘图代码位于 `reference/`，只用于参考，不属于正式软件接口，也不保证可以直接运行。
+
 ## 许可证
- 
+
 本项目采用 [MIT License](LICENSE)。
- 
-## 致谢 / 引用
- 
-<!-- TODO: 如果用到了某个公式/算法/论文，可以在此说明 -->
 
----
-以下为草稿
+## 作者与联系
 
+- 王禹皓 Yuhao WANG
+- Email：2540993941@qq.com
 
-#### 3.1.1 H2O 标准法
+## 引用
 
-$$
-\frac{dΣ}{dΩ}(q) = \frac{1}{η·d·T_s·M_s} \times ( \frac{I_s-I_{bg}}{M_s} - T_s·\frac{I_{ec}-I_{bg}}{M_{ec}} ) / ( \frac{I_w-I_{bg}}{M_w} - T_w·\frac{I_{ec}-I_{bg}}{M_{ec}} ) \times \frac{dΣ}{dΩ}_{water}
-$$
-
-其中：
-
-* $I_s$ = 样品散射数据
-* $I_{ec}$ = 空样品盒散射数据
-* $I_{bg}$ = 暗电流 / blocked beam 数据
-* $I_w$ = H₂O 标准样品散射数据
-* $M_s$, $M_{ec}$, $M_w$ = 各自的监控器计数
-* $T_s$, $T_w$ = 样品和水标准样品的透射率
-* $η$ = 探测器效率
-* $d$ = 样品厚度
-* $dΣ/dΩ_{water}$ = H₂O 的已知微分散射截面
-
-#### 3.1.2 直射束法（Direct Beam / Empty Beam Flux）
-
-根据 NIST NCNR SANS reduction help 与 ORNL drtSANS 文档，样品散射强度与绝对微分截面的关系可写为：
-
-$$
-I(q) = φ · A · d · T · \frac{dΣ}{dΩ}(q) · ΔΩ · ε · t
-$$
-
-记：
-
-$$
-K = φ · A · ΔΩ · ε · t
-$$
-
-则直射束法绝对标定公式为：
-
-$$
-\frac{dΣ}{dΩ}(q) = \frac{I(q)}{K · d · T}
-$$
-
-其中：
-
-* $I(q)$ = 已完成暗电流、本底、空盒、透射、灵敏度等修正后的样品散射强度
-* $K$ = 由衰减直射束/空束流测量得到的绝对比例因子
-* $d$ = 样品厚度 (cm)
-* $T$ = 样品透射率
-* $φ$ = 样品位置的入射中子通量
-* $A$ = 入射束在样品位置的有效截面积
-* $ΔΩ$ = 单像素对应的立体角
-* $ε$ = 探测器效率
-* $t$ = 有效计数时间（或等效 monitor 归一化后的计数时间）
-
-对于采用空束流法自动求 $K$/$κ$ 的实现，应在直射束中心 ROI 内积分衰减空束流，结合衰减器透过率、计数时间、monitor 计数、像素尺寸、样品-探测器距离等信息自动求得比例因子。
-
-
+项目仍处于早期开发阶段，尚未发布正式的软件引用信息。用于论文或报告前，请确认所使用的具体版本、Git 提交以及对应的科学验证状态。
