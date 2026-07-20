@@ -59,7 +59,7 @@ ASCII 原始文件
 项目尚未发布到 PyPI，需要从源代码安装。
 
 ```bash
-git clone https://github.com/your-account/carr-sans-reduction.git
+git clone https://github.com/wangyh1/carr-sans-reduction.git
 cd carr-sans-reduction
 python -m pip install -e .
 ```
