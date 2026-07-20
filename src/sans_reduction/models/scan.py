@@ -5,10 +5,9 @@ This module defines the internal representation of
 a single SANS measurement scan.
 """
 
-import math
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from numbers import Integral, Real
+from numbers import Integral
 from typing import ClassVar, Dict, Optional, Tuple
 
 import numpy as np
@@ -31,10 +30,11 @@ class Scan:
         Experiment end time.  When present, it uses Beijing time (UTC+08:00).
 
     motor_positions:
-        Motor positions parsed from the instrument header.
+        Two nominal motor positions in millimetres, parsed from the instrument
+        header as integers.
 
     count_time:
-        Counting duration parsed from the instrument header.
+        Counting duration in whole seconds, parsed from the instrument header.
 
     monitor_counts:
         Monitor counts parsed from the instrument header.
@@ -53,8 +53,8 @@ class Scan:
     source_file: Optional[str] = None
 
     end_time: Optional[datetime] = None
-    motor_positions: Optional[Tuple[float, ...]] = None
-    count_time: Optional[float] = None
+    motor_positions: Optional[Tuple[int, int]] = None
+    count_time: Optional[int] = None
     monitor_counts: Optional[int] = None
 
     parameters: Dict[str, str] = field(default_factory=dict)
@@ -90,23 +90,24 @@ class Scan:
         if self.motor_positions is not None:
             if not isinstance(self.motor_positions, tuple):
                 raise TypeError("Motor positions must be a tuple.")
+            if len(self.motor_positions) != 2:
+                raise ValueError(
+                    "Motor positions must contain exactly two values."
+                )
             if any(
                 isinstance(position, bool)
-                or not isinstance(position, Real)
-                or not math.isfinite(position)
+                or not isinstance(position, Integral)
                 for position in self.motor_positions
             ):
                 raise ValueError(
-                    "Motor positions must contain only finite numbers."
+                    "Motor positions must contain only integer millimetres."
                 )
 
-        if self.count_time is not None:
-            if (
-                isinstance(self.count_time, bool)
-                or not isinstance(self.count_time, Real)
-                or not math.isfinite(self.count_time)
-            ):
-                raise ValueError("Count time must be a finite number.")
+        if self.count_time is not None and (
+            isinstance(self.count_time, bool)
+            or not isinstance(self.count_time, Integral)
+        ):
+            raise ValueError("Count time must be an integer number of seconds.")
 
         if self.monitor_counts is not None and (
             isinstance(self.monitor_counts, bool)

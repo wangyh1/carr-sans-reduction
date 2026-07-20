@@ -25,8 +25,8 @@ def create_test_scan():
             2026, 5, 14, 1, 28, 31,
             tzinfo=timezone(timedelta(hours=8)),
         ),
-        motor_positions=(499.994942, 55.0),
-        count_time=28800.0,
+        motor_positions=(500, 55),
+        count_time=28800,
         monitor_counts=7259931,
         parameters={
             "Sample": "Silver",
@@ -61,9 +61,11 @@ def test_write_scan_json(tmp_path):
 
     assert data["end_time"] == "2026-05-14T01:28:31+08:00"
 
-    assert data["motor_positions"] == [499.994942, 55.0]
+    assert data["motor_positions"] == [500, 55]
+    assert all(isinstance(position, int) for position in data["motor_positions"])
 
-    assert data["count_time"] == 28800.0
+    assert data["count_time"] == 28800
+    assert isinstance(data["count_time"], int)
 
     assert data["monitor_counts"] == 7259931
 

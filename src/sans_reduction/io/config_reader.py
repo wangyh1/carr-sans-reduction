@@ -3,7 +3,7 @@
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import fields
-from numbers import Real
+from numbers import Integral, Real
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple, Union
 
@@ -86,7 +86,8 @@ def read_reduction_config(
 
     ``instrument YAML < user YAML < explicit overrides``.
 
-    The sample-to-detector distance is derived as
+    The sample-to-detector distance is derived from the normalized integer
+    motor position as
     ``scan.motor_positions[0] + detector_distance_offset_mm``.  Beam-centre
     coordinates are supplied by the direct-beam centring step and cannot be
     overridden by YAML in this first implementation.
@@ -120,10 +121,19 @@ def read_reduction_config(
         resolved_values.pop("detector_distance_offset_mm"),
     )
 
-    if scan.motor_positions is None or len(scan.motor_positions) < 1:
+    if (
+        scan.motor_positions is None
+        or not isinstance(scan.motor_positions, tuple)
+        or len(scan.motor_positions) != 2
+        or any(
+            isinstance(position, bool)
+            or not isinstance(position, Integral)
+            for position in scan.motor_positions
+        )
+    ):
         raise ValueError(
-            "scan.motor_positions must contain the detector position along "
-            "the incident-beam direction."
+            "scan.motor_positions must contain exactly two integer "
+            "millimetre positions."
         )
     detector_motor_position = _as_finite_float(
         "scan.motor_positions[0]",

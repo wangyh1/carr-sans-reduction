@@ -130,13 +130,30 @@ def test_promoted_parameters_and_beijing_end_time(tmp_path):
     scan = read_ascii_scan(input_file)
 
     assert scan.end_time.isoformat() == "2026-05-14T01:28:31+08:00"
-    assert scan.motor_positions == (499.994942, 55.0)
-    assert scan.count_time == 28800.0
+    assert scan.motor_positions == (500, 55)
+    assert all(isinstance(position, int) for position in scan.motor_positions)
+    assert scan.count_time == 28800
+    assert isinstance(scan.count_time, int)
     assert scan.monitor_counts == 7259931
     assert scan.parameters == {
         "experiment": "Test experiment",
         "motor names": "DTZ,DTX,Changer",
     }
+
+
+def test_count_time_within_tolerance_is_normalized(tmp_path):
+    """Sub-microsecond formatting noise should normalize to whole seconds."""
+
+    input_file = tmp_path / "count_time_tolerance.txt"
+    input_file.write_text(
+        "# count time = 60.0000005\n################\n1,2\n3,4",
+        encoding="utf-8",
+    )
+
+    scan = read_ascii_scan(input_file)
+
+    assert scan.count_time == 60
+    assert isinstance(scan.count_time, int)
 
 
 @pytest.mark.parametrize("present_key", ["date", "time"])
@@ -158,7 +175,10 @@ def test_incomplete_end_time_is_rejected(tmp_path, present_key):
     ("header_line", "error_text"),
     [
         ("# motor positions = 1.0,invalid", "motor positions"),
+        ("# motor positions = 500", "exactly two"),
+        ("# motor positions = 499.98,55.0", "within 0.01 mm"),
         ("# count time = inf", "count time"),
+        ("# count time = 60.000002", "within 1e-06 s"),
         ("# monitor counts = 1.5", "monitor counts"),
     ],
 )
@@ -198,3 +218,27 @@ def test_add_parameter_rejects_promoted_keys():
 
     with pytest.raises(ValueError, match="reserved Scan field"):
         scan.add_parameter("Count Time", "60")
+
+
+@pytest.mark.parametrize(
+    ("field_name", "value", "error_text"),
+    [
+        ("motor_positions", (500,), "exactly two"),
+        ("motor_positions", (500, 55, 0), "exactly two"),
+        ("motor_positions", (500.0, 55), "integer millimetres"),
+        ("count_time", 60.0, "integer number of seconds"),
+    ],
+)
+def test_scan_requires_integer_motor_positions_and_count_time(
+        field_name, value, error_text
+):
+    """Directly constructed Scan objects must follow the integer contract."""
+
+    scan = Scan(
+        scan_id="test",
+        detector_data=np.ones((2, 2)),
+        **{field_name: value},
+    )
+
+    with pytest.raises(ValueError, match=error_text):
+        scan.validate()

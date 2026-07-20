@@ -9,11 +9,9 @@
 当前基线：
 
 - 项目版本：`0.1.0`
-- Git 基线：`master` 分支的 `2c417d4`
-- 基线测试结果：`120 passed`
 - Python：`>= 3.9`
 
-测试数量会随着代码演进而变化。提交哈希和测试数量只用于标识本文档第一版所依据的代码状态。
+本文档与代码一同维护，具体实现基线以文档所在的 Git revision 为准。
 
 ### 1.1 状态标记
 
@@ -150,8 +148,8 @@ models → NumPy 和 Python 标准库
 | `scan_id` | `str` | 输入文件名去除扩展名 | Scan 标识符 |
 | `source_file` | `Optional[str]` | Reader | 原始文件路径 |
 | `end_time` | `Optional[datetime]` | ASCII `date + time` | 带 `UTC+08:00` 的实验结束时间 |
-| `motor_positions` | `Optional[Tuple[float, ...]]` | ASCII 头部 | 电机位置读数 |
-| `count_time` | `Optional[float]` | ASCII 头部 | 测量计数时间 |
+| `motor_positions` | `Optional[Tuple[int, int]]` | ASCII 头部 | 两个名义电机位置，单位 mm |
+| `count_time` | `Optional[int]` | ASCII 头部 | 整数测量时间，单位 s |
 | `monitor_counts` | `Optional[int]` | ASCII 头部 | 入射束 monitor 计数 |
 | `parameters` | `Dict[str, str]` | ASCII 头部 | 未提升的剩余元数据 |
 | `detector_data` | `Optional[numpy.ndarray]` | ASCII 矩阵 | 二维探测器数据 |
@@ -170,7 +168,26 @@ ASCII 头部并不是一个稳定的固定 schema。为了兼顾类型安全和�
 
 `Scan.add_parameter()` 拒绝添加上述保留键。不要通过直接修改 `parameters` 绕过这项约束。
 
-#### 4.1.2 时间约定
+#### 4.1.2 电机位置和计数时间的整数化
+
+仪器将电机读回值和计数时间以小数形式写入 ASCII，但归约使用的是名义整数设定值：
+
+```text
+motor positions = 499.994942,55.000000 → (500, 55) mm
+count time = 28800.000                 → 28800 s
+```
+
+Reader 的归一化规则为：
+
+- `motor positions` 必须恰好包含两个数值；
+- 每个电机读回值与最近整数的偏差不得超过 `0.01 mm`；
+- `count time` 与最近整数的偏差不得超过 `1e-6 s`；
+- 超过容差时抛出 `ValueError`，不静默取整；
+- `Scan` 和 JSON 只保存归一化后的整数值。
+
+原始小数读回值在提升后不会保留于 `parameters`，因此原始 ASCII 文件仍是精确仪器输出的追溯来源，不能用 JSON 完全替代原始实验记录。
+
+#### 4.1.3 时间约定
 
 ASCII 中的 `date` 和 `time` 表示实验结束时间，时区固定为北京时间 `UTC+08:00`。Reader 将两者合并为带时区的 `datetime`：
 
@@ -187,13 +204,13 @@ time = 1:28:31
 - 只存在一个：拒绝读取并抛出 `ValueError`。
 - 格式非法：拒绝读取，不将错误值静默保留为字符串。
 
-#### 4.1.3 结构校验边界
+#### 4.1.4 结构校验边界
 
 `Scan.validate()` 当前检查：
 
 - `end_time` 必须是带北京时间偏移的 `datetime`。
-- 电机位置必须是有限实数元组。
-- `count_time` 必须是有限实数。
+- `motor_positions` 必须是恰好包含两个整数的元组，单位 mm。
+- `count_time` 必须是整数秒。
 - `monitor_counts` 必须是整数。
 - `detector_data` 必须存在且为二维数组。
 
@@ -249,7 +266,7 @@ scan = read_ascii_scan("data/sample.txt")
 5. 矩阵各行使用逗号分隔，并转换为 NumPy 数组。
 6. Reader 以只读模式打开原始文件，不得写回或清空实验数据。
 
-提升字段的转换失败会立即终止读取。其余头部值保持字符串形式。
+提升字段的转换失败或整数读回值超过容差会立即终止读取。其余头部值保持字符串形式。
 
 ### 5.2 JSON Writer
 
@@ -264,7 +281,8 @@ write_scan_json(scan, "output/sample.json")
 Writer 会按需创建输出目录，并将：
 
 - `datetime` 转换为 ISO 8601 字符串；
-- `motor_positions` 转换为 JSON 数组；
+- 整数 `motor_positions` 转换为 JSON 数组；
+- `count_time` 保持为整数秒；
 - `detector_data` 转换为嵌套数组；
 - `parameters` 和 `processing_info` 保留为对象。
 
@@ -414,7 +432,7 @@ detector_distance_mm
 - 未知字段和拼写错误；
 - 派生字段的外部覆盖；
 - 缺失的距离偏移量；
-- 缺失的 `scan.motor_positions[0]`；
+- 缺失、数量错误或包含非整数值的 `scan.motor_positions`；
 - 非二元或包含非有限值的束流中心；
 - 无法构成有效 `ReductionConfig` 的最终配置。
 
@@ -436,15 +454,15 @@ detector_data[y, x]
 
 ### 8.2 电机位置
 
-- `motor_positions[0]`：探测器沿入射束方向的位置，单位 mm，用于求样品—探测器距离。
-- `motor_positions[1]`：探测器横向位置，当前不直接进入 q 计算；横向移动通过改变束流中心相对探测器的位置扩展可覆盖 q 范围。
-- 其他电机位置当前保留在元组中，但尚未定义正式计算语义。
+- `motor_positions` 固定为两个整数，单位 mm。ASCII 中的小数是电机精度造成的读回偏差，不作为归约中的连续位置使用。
+- `motor_positions[0]`：探测器沿入射束方向的名义位置，用于求样品—探测器距离。
+- `motor_positions[1]`：探测器横向名义位置，当前不直接进入 q 计算；横向移动通过改变束流中心相对探测器的位置扩展可覆盖 q 范围。
 
 ### 8.3 monitor 与计数时间
 
 monitor 是位于前端、探测效率较低的中子监测探测器。`monitor_counts` 用于对入射束流进行归一化，以降低来流波动的影响；它不是样品散射强度。
 
-`monitor_counts` 和 `count_time` 均来自 ASCII 头部，属于测量事实，不放入用户 YAML。`normalization_mode` 决定后续归约算法选择 monitor、time 或不归一化。
+`monitor_counts` 和 `count_time` 均来自 ASCII 头部，属于测量事实，不放入用户 YAML。`count_time` 在 `Scan` 中表示整数秒。`normalization_mode` 决定后续归约算法选择 monitor、time 或不归一化。
 
 ### 8.4 q 范围
 
@@ -620,6 +638,10 @@ refactor(scan)!: 调整 Scan 公共字段
 ### 13.5 参考实现与正式代码隔离
 
 历史代码可以保留算法思路，但若继续位于正式包中，会造成错误导入、伪公共 API 和 pytest 收集问题。重新实现效率校准或绘图时，应基于当前模型和测试体系重新设计，而不是直接复制回 `src/`。
+
+### 13.6 区分仪器读回值与归约设定值
+
+电机位置和计数时间在物理语义上是整数设定值，但仪器文件可能包含很小的小数读回偏差。Reader 只在明确容差内将其归一化为整数；超过容差则报错。这既避免把仪器格式细节扩散到归约模型，也防止将真正的非整数输入无条件截断或四舍五入。
 
 ## 14. 后续开发顺序
 

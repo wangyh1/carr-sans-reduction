@@ -18,7 +18,7 @@ def write_yaml(path, content):
     return path
 
 
-def make_scan(motor_positions=(500.0, 55.0)):
+def make_scan(motor_positions=(500, 55)):
     return Scan(
         scan_id="sample",
         motor_positions=motor_positions,
@@ -107,7 +107,7 @@ def test_negative_distance_offset_uses_defined_addition_rule(tmp_path):
 
     config = read_reduction_config(
         user_config,
-        scan=make_scan(motor_positions=(500.0, 55.0)),
+        scan=make_scan(motor_positions=(500, 55)),
         beam_center=(63.5, 63.5),
         instrument_config_path=make_instrument_config(tmp_path),
     )
@@ -269,7 +269,10 @@ def test_distance_offset_is_required(tmp_path):
         )
 
 
-@pytest.mark.parametrize("motor_positions", [None, ()])
+@pytest.mark.parametrize(
+    "motor_positions",
+    [None, (), (500,), (500, 55, 0), (500.0, 55)],
+)
 def test_detector_motor_position_is_required(tmp_path, motor_positions):
     with pytest.raises(ValueError, match="motor_positions"):
         read_reduction_config(

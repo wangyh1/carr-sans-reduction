@@ -51,9 +51,9 @@ def test_ascii_to_json_pipeline(tmp_path):
 
     assert scan.end_time.isoformat() == "2026-05-14T01:28:31+08:00"
 
-    assert scan.motor_positions == (499.994942, 55.0)
+    assert scan.motor_positions == (500, 55)
 
-    assert scan.count_time == 60.0
+    assert scan.count_time == 60
 
     assert scan.monitor_counts == 7259931
 
@@ -81,9 +81,11 @@ def test_ascii_to_json_pipeline(tmp_path):
 
     assert data["end_time"] == "2026-05-14T01:28:31+08:00"
 
-    assert data["motor_positions"] == [499.994942, 55.0]
+    assert data["motor_positions"] == [500, 55]
+    assert all(isinstance(position, int) for position in data["motor_positions"])
 
-    assert data["count_time"] == 60.0
+    assert data["count_time"] == 60
+    assert isinstance(data["count_time"], int)
 
     assert data["monitor_counts"] == 7259931
 

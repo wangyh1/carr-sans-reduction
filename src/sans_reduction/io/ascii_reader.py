@@ -16,6 +16,8 @@ from sans_reduction.models import Scan
 
 
 _BEIJING_TIMEZONE = timezone(timedelta(hours=8))
+_MOTOR_POSITION_TOLERANCE_MM = 0.01
+_COUNT_TIME_TOLERANCE_S = 1e-6
 
 
 def read_ascii_scan(file_path: Union[str, Path]) -> Scan:
@@ -44,7 +46,12 @@ def read_ascii_scan(file_path: Union[str, Path]) -> Scan:
 
     end_time = _pop_end_time(header)
     motor_positions = _pop_motor_positions(header)
-    count_time = _pop_float_parameter(header, "count time")
+    count_time = _pop_near_integer_parameter(
+        header,
+        "count time",
+        tolerance=_COUNT_TIME_TOLERANCE_S,
+        unit="s",
+    )
     monitor_counts = _pop_integer_parameter(header, "monitor counts")
 
     scan_id = path.stem
@@ -161,56 +168,91 @@ def _pop_end_time(parameters: Dict[str, str]) -> Optional[datetime]:
 
 def _pop_motor_positions(
         parameters: Dict[str, str]
-) -> Optional[Tuple[float, ...]]:
-    """Extract motor positions as a tuple of finite floats."""
+) -> Optional[Tuple[int, int]]:
+    """Extract two nominal integer motor positions in millimetres."""
 
     raw_value = parameters.get("motor positions")
     if raw_value is None:
         return None
 
-    try:
-        positions = tuple(
-            float(value.strip()) for value in raw_value.split(",")
-        )
-    except ValueError as error:
+    raw_positions = raw_value.split(",")
+    if len(raw_positions) != 2:
         raise ValueError(
-            "Header parameter 'motor positions' must be a comma-separated "
-            "list of numbers."
-        ) from error
+            "Header parameter 'motor positions' must contain exactly two "
+            "comma-separated values."
+        )
 
-    if not positions or not all(math.isfinite(value) for value in positions):
-        raise ValueError(
-            "Header parameter 'motor positions' must contain finite numbers."
+    positions = tuple(
+        _as_near_integer(
+            value.strip(),
+            name=f"motor positions[{index}]",
+            tolerance=_MOTOR_POSITION_TOLERANCE_MM,
+            unit="mm",
         )
+        for index, value in enumerate(raw_positions)
+    )
 
     parameters.pop("motor positions")
     return positions
 
 
-def _pop_float_parameter(
+def _pop_near_integer_parameter(
         parameters: Dict[str, str],
-        key: str
-) -> Optional[float]:
-    """Extract one optional finite floating-point header parameter."""
+        key: str,
+        *,
+        tolerance: float,
+        unit: str,
+) -> Optional[int]:
+    """Extract an optional value that is within tolerance of an integer."""
 
     raw_value = parameters.get(key)
     if raw_value is None:
         return None
 
+    value = _as_near_integer(
+        raw_value,
+        name=key,
+        tolerance=tolerance,
+        unit=unit,
+    )
+    parameters.pop(key)
+    return value
+
+
+def _as_near_integer(
+        raw_value: str,
+        *,
+        name: str,
+        tolerance: float,
+        unit: str,
+) -> int:
+    """Normalize an instrument readback that is close to an integer."""
+
     try:
         value = float(raw_value)
     except ValueError as error:
         raise ValueError(
-            f"Header parameter {key!r} must be a number."
+            f"Header parameter {name!r} must be a number."
         ) from error
 
     if not math.isfinite(value):
         raise ValueError(
-            f"Header parameter {key!r} must be a finite number."
+            f"Header parameter {name!r} must be a finite number."
         )
 
-    parameters.pop(key)
-    return value
+    nearest_integer = int(round(value))
+    if not math.isclose(
+        value,
+        nearest_integer,
+        rel_tol=0.0,
+        abs_tol=tolerance,
+    ):
+        raise ValueError(
+            f"Header parameter {name!r} must be within {tolerance:g} "
+            f"{unit} of an integer."
+        )
+
+    return nearest_integer
 
 
 def _pop_integer_parameter(

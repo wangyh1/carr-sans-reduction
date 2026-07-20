@@ -5,6 +5,7 @@ wavelength_angstrom: null
 
 # Required: recalibrate after reinstalling the sample stage.
 # Definition: actual sample-to-detector distance minus motor_positions[0].
+# motor_positions[0] is the normalized nominal integer position in mm.
 detector_distance_offset_mm: null
 
 # Optional manual q-range limits. Null means use the detector coverage derived
