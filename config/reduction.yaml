@@ -3,10 +3,11 @@
 # Required: the incident-neutron wavelength can change between experiments.
 wavelength_angstrom: null
 
-# Required: recalibrate after reinstalling the sample stage.
+# Temporary default for the first radial-averaging workflow. Recalibrate after
+# reinstalling the sample stage and replace this value with the measured one.
 # Definition: actual sample-to-detector distance minus motor_positions[0].
 # motor_positions[0] is the normalized nominal integer position in mm.
-detector_distance_offset_mm: null
+detector_distance_offset_mm: 1000.0
 
 # Optional manual q-range limits. Null means use the detector coverage derived
 # from the q-map. Beamstop masking is not included in the current version.

@@ -9,6 +9,7 @@ from .normalization import (
 )
 from .q_mapping import calculate_q_map
 from .q_range import ResolvedQRange, create_q_bin_edges, resolve_q_range
+from .radial_average import radial_average
 
 __all__ = [
     "MONITOR_REFERENCE_COUNTS",
@@ -19,5 +20,6 @@ __all__ = [
     "calculate_q_map",
     "create_q_bin_edges",
     "normalize_detector_data",
+    "radial_average",
     "resolve_q_range",
 ]

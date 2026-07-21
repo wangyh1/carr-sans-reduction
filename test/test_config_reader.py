@@ -1,7 +1,9 @@
 """Unit tests for reduction YAML reading and source resolution."""
 
+from pathlib import Path
 from textwrap import dedent
 
+import numpy as np
 import pytest
 
 from sans_reduction.io.config_reader import (
@@ -76,6 +78,18 @@ def test_default_instrument_config_contains_fixed_pixel_size():
     }
 
 
+def test_user_config_template_has_temporary_distance_offset():
+    config_path = (
+        Path(__file__).resolve().parents[1]
+        / "config"
+        / "reduction.yaml"
+    )
+
+    values = read_config_mapping(config_path)
+
+    assert values["detector_distance_offset_mm"] == 1000.0
+
+
 def test_resolve_reduction_config(tmp_path):
     config = read_reduction_config(
         make_user_config(tmp_path),
@@ -94,6 +108,38 @@ def test_resolve_reduction_config(tmp_path):
     assert config.q_bin_count == 128
     assert config.q_binning == "log"
     assert config.normalization_mode == "monitor"
+
+
+@pytest.mark.parametrize(
+    ("detector_shape", "expected_center"),
+    [
+        ((128, 128), (63.5, 63.5)),
+        ((5, 7), (3.0, 2.0)),
+    ],
+)
+def test_missing_beam_center_uses_detector_geometric_center(
+        tmp_path, detector_shape, expected_center
+):
+    scan = make_scan()
+    scan.detector_data = np.zeros(detector_shape)
+
+    config = read_reduction_config(
+        make_user_config(tmp_path),
+        scan=scan,
+        instrument_config_path=make_instrument_config(tmp_path),
+    )
+
+    assert config.beam_center_x_pixel == expected_center[0]
+    assert config.beam_center_y_pixel == expected_center[1]
+
+
+def test_default_beam_center_requires_detector_data(tmp_path):
+    with pytest.raises(ValueError, match="detector_data"):
+        read_reduction_config(
+            make_user_config(tmp_path),
+            scan=make_scan(),
+            instrument_config_path=make_instrument_config(tmp_path),
+        )
 
 
 def test_negative_distance_offset_uses_defined_addition_rule(tmp_path):
@@ -285,7 +331,7 @@ def test_detector_motor_position_is_required(tmp_path, motor_positions):
 
 @pytest.mark.parametrize(
     "beam_center",
-    [None, (1.0,), (1.0, 2.0, 3.0), (float("nan"), 2.0)],
+    [(1.0,), (1.0, 2.0, 3.0), (float("nan"), 2.0)],
 )
 def test_invalid_beam_center_is_rejected(tmp_path, beam_center):
     with pytest.raises((TypeError, ValueError), match="beam_center"):

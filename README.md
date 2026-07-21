@@ -2,7 +2,7 @@
 
 面向 CARR 堆中子小角散射（SANS）谱仪的 Python 数据处理工具。
 
-项目计划将谱仪产生的 ASCII 原始探测器数据转换为可追溯的一维 `I(q)` 曲线。目前仍处于早期开发阶段，已经完成原始文件读取、`Scan` 数据建模、JSON 归档、归约配置解析、pixel-to-q 映射、q 范围解析和二维归一化；径向平均和完整科学归约尚未实现。
+项目计划将谱仪产生的 ASCII 原始探测器数据转换为可追溯的一维 `I(q)` 曲线。目前仍处于早期开发阶段，已经完成原始文件读取、`Scan` 数据建模、JSON 归档、归约配置解析、pixel-to-q 映射、q 范围解析、二维归一化和无 mask 径向平均；完整科学归约尚未实现。
 
 > [!IMPORTANT]
 > 当前版本不能生成正式的 `I(q)` 结果，也不应直接用于发表数据或正式实验结论。现阶段可用功能主要用于检查、结构化和归档原始测量数据。
@@ -22,7 +22,7 @@
 | pixel-to-q 映射 | 已实现 |
 | 自动 q 范围和手动边界覆盖 | 已实现 |
 | monitor/time/none 归一化 | 已实现 |
-| 径向平均和不确定度传播 | 尚未实现 |
+| 无 mask 径向平均和不确定度传播 | 已实现 |
 | 背景、透射率和灵敏度等校正 | 尚未实现 |
 | `I(q)` 文件输出 | 尚未实现 |
 
@@ -38,6 +38,9 @@ Scan + ReductionConfig
 
 探测器强度 + 方差 + Scan计数信息
 → 每百万monitor计数/每小时/不归一化
+
+归一化强度 + 方差 + q-map + q-bin edges
+→ 相对强度 IqCurve
 ```
 
 目标数据流：
@@ -206,13 +209,13 @@ JSON 文件主要用于检查解析结果和保存结构化 `Scan`。它不是�
 
 ```yaml
 wavelength_angstrom: 5.0
-detector_distance_offset_mm: 3500.0
+detector_distance_offset_mm: 1000.0
 ```
 
 其中：
 
 - `wavelength_angstrom` 是本次实验的入射中子波长；
-- `detector_distance_offset_mm` 是“实际样品—探测器距离减去束流方向电机读数”的标定偏移量。
+- `detector_distance_offset_mm` 是“实际样品—探测器距离减去束流方向电机读数”的标定偏移量；模板中的 `1000.0 mm` 只是当前简化径向平均流程的临时默认值，正式使用前必须重新标定。
 
 配置优先级为：
 
@@ -230,7 +233,7 @@ detector_distance_mm
 
 其中 `motor_positions[0]` 使用 Reader 归一化后的整数毫米位置。
 
-束流中心由外部寻心步骤提供，不能在 YAML 中直接覆盖。配置解析 API 已经实现，但尚未接入 `sans-reduce reduce`。
+束流中心由外部寻心步骤提供，不能在 YAML 中直接覆盖。在寻心算法完成前，省略 `beam_center` 参数会暂时使用探测器几何中心，例如 `128×128` 探测器使用 `(63.5, 63.5)`。配置解析 API 已经实现，但尚未接入 `sans-reduce reduce`。
 
 Python 调用示例：
 
@@ -242,7 +245,6 @@ scan = read_ascii_scan("data/sample.txt")
 config = read_reduction_config(
     "config/reduction.yaml",
     scan=scan,
-    beam_center=(63.5, 63.5),
 )
 ```
 
@@ -259,6 +261,7 @@ from sans_reduction.reduction import (
     calculate_q_map,
     create_q_bin_edges,
     normalize_detector_data,
+    radial_average,
     resolve_q_range,
 )
 from sans_reduction.io import (
@@ -275,7 +278,7 @@ from sans_reduction.io import (
 
 ### 为什么没有生成 I(q)？
 
-当前 `convert` 命令只负责将 ASCII 数据转换为结构化 `Scan` JSON。q-map、q 范围、分箱边界和归一化已提供独立 Python API，但尚未接入 `reduce` 命令；径向平均和 `I(q)` Writer 尚未实现。
+当前 `convert` 命令只负责将 ASCII 数据转换为结构化 `Scan` JSON。q-map、q 范围、归一化和简化径向平均已经提供独立 Python API，但尚未接入 `reduce` 命令，也没有正式的 `I(q)` Writer。当前结果不包含 mask、科学校正或绝对标定。
 
 ### 为什么 `reduce` 命令没有输出？
 
@@ -299,7 +302,7 @@ from sans_reduction.io import (
 4. 自动 q 范围和手动边界覆盖（已实现）；
 5. monitor/time/none 归一化（已实现）；
 6. mask、背景、透射率和灵敏度等校正；
-7. 径向平均和不确定度传播；
+7. 无 mask 径向平均和不确定度传播（已实现）；
 8. `IqCurve` 和 I(q) 文件输出；
 9. 完整 `reduce` 命令和批处理。
 

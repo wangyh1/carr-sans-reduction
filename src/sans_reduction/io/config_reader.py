@@ -74,7 +74,7 @@ def read_reduction_config(
         config_path: Union[str, Path],
         *,
         scan: Scan,
-        beam_center: Sequence,
+        beam_center: Optional[Sequence] = None,
         instrument_config_path: Union[str, Path] = (
             DEFAULT_INSTRUMENT_CONFIG_PATH
         ),
@@ -90,7 +90,8 @@ def read_reduction_config(
     motor position as
     ``scan.motor_positions[0] + detector_distance_offset_mm``.  Beam-centre
     coordinates are supplied by the direct-beam centring step and cannot be
-    overridden by YAML in this first implementation.
+    overridden by YAML.  Until that algorithm is available, omitting
+    ``beam_center`` uses the detector's geometric centre.
     """
 
     if not isinstance(scan, Scan):
@@ -141,7 +142,10 @@ def read_reduction_config(
     )
     detector_distance = detector_motor_position + distance_offset
 
-    beam_center_x, beam_center_y = _as_beam_center(beam_center)
+    if beam_center is None:
+        beam_center_x, beam_center_y = _geometric_beam_center(scan)
+    else:
+        beam_center_x, beam_center_y = _as_beam_center(beam_center)
     resolved_values.update({
         "detector_distance_mm": detector_distance,
         "beam_center_x_pixel": beam_center_x,
@@ -187,6 +191,27 @@ def _as_beam_center(beam_center: Sequence) -> Tuple[float, float]:
     return (
         _as_finite_float("beam_center[0]", beam_center[0]),
         _as_finite_float("beam_center[1]", beam_center[1]),
+    )
+
+
+def _geometric_beam_center(scan: Scan) -> Tuple[float, float]:
+    """Return the detector geometric centre in pixel-centre coordinates."""
+
+    detector_shape = scan.detector_shape
+    if detector_shape is None or len(detector_shape) != 2:
+        raise ValueError(
+            "scan.detector_data must be two-dimensional to derive the "
+            "geometric beam centre."
+        )
+    height, width = detector_shape
+    if height <= 0 or width <= 0:
+        raise ValueError(
+            "scan.detector_data must not be empty when deriving the "
+            "geometric beam centre."
+        )
+    return (
+        (width - 1) / 2.0,
+        (height - 1) / 2.0,
     )
 
 

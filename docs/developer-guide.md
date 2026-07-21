@@ -53,7 +53,7 @@ Scan + 谱仪 YAML + 用户 YAML + 束流中心
      → ReductionConfig
 ```
 
-`IqCurve` 数据模型、独立 q-map 计算、q 范围解析和二维归一化已经完成，但生成曲线所需的校正和径向平均算法尚未接入正式处理管线。
+`IqCurve` 数据模型、独立 q-map 计算、q 范围解析、二维归一化和无 mask 径向平均已经完成，但科学校正尚未接入正式处理管线。
 
 ### 2.1 功能状态
 
@@ -66,13 +66,13 @@ Scan + 谱仪 YAML + 用户 YAML + 束流中心
 | `ReductionConfig` | 已实现 | 完整、已校验、不可变的配置快照 |
 | YAML 配置读取和来源合并 | 已实现 | 谱仪配置、用户配置和显式覆盖 |
 | 样品—探测器距离求值 | 已实现 | 电机读数与标定偏移量相加 |
-| 束流中心算法 | 未实现 | `config_reader` 接收外部寻心结果 |
+| 束流中心算法 | 未实现 | 省略外部结果时暂用探测器几何中心 |
 | 硬脂酸银距离标定 | 未实现 | 当前由用户提供已标定的偏移量 |
 | 自动 q 范围 | 已实现 | 支持有效像素 mask 和单侧手动覆盖 |
 | pixel-to-q 映射 | 已实现 | `calculate_q_map()` 返回只读二维 q-map |
 | monitor/time/none 归一化 | 已实现 | 同时缩放强度和逐像素方差 |
 | 科学校正流程 | 接口已预留 | 开关与标量参数已定义，算法未实现 |
-| 径向平均和误差传播 | 未实现 | 后续生成 `IqCurve` |
+| 无 mask 径向平均和误差传播 | 已实现 | 生成相对强度 `IqCurve` |
 | CLI `convert` | 已实现 | ASCII 转换为 Scan JSON |
 | CLI `reduce` | 接口已预留 | 当前只记录未实现警告 |
 
@@ -95,7 +95,8 @@ src/sans_reduction/
 │   ├── config.py
 │   ├── normalization.py
 │   ├── q_mapping.py
-│   └── q_range.py
+│   ├── q_range.py
+│   └── radial_average.py
 └── resources/
     └── instruments/
         └── carr.yaml
@@ -117,7 +118,8 @@ test/
 ├── test_config_reader.py
 ├── test_normalization.py
 ├── test_q_mapping.py
-└── test_q_range.py
+├── test_q_range.py
+└── test_radial_average.py
 ```
 
 模块职责如下：
@@ -304,8 +306,8 @@ Writer 会按需创建输出目录，并将：
 |---|---|---:|---|
 | `wavelength_angstrom` | Å | 是 | 用户显式输入；不同实验可能变化 |
 | `detector_distance_mm` | mm | 是 | `motor_positions[0] + detector_distance_offset_mm` |
-| `beam_center_x_pixel` | pixel | 是 | 外部束流寻心结果 |
-| `beam_center_y_pixel` | pixel | 是 | 外部束流寻心结果 |
+| `beam_center_x_pixel` | pixel | 是 | 外部束流寻心结果；暂缺时使用几何中心 |
+| `beam_center_y_pixel` | pixel | 是 | 外部束流寻心结果；暂缺时使用几何中心 |
 | `pixel_size_x_mm` | mm | 是 | CARR 谱仪默认 `5.0` |
 | `pixel_size_y_mm` | mm | 是 | CARR 谱仪默认 `5.0` |
 
@@ -357,7 +359,6 @@ from sans_reduction.io import read_reduction_config
 config = read_reduction_config(
     "config/reduction.yaml",
     scan=scan,
-    beam_center=(63.5, 63.5),
     overrides={"q_bin_count": 256},
 )
 ```
@@ -396,10 +397,10 @@ pixel_size_y_mm: 5.0
 
 ### 7.3 用户配置
 
-模板位于 [`config/reduction.yaml`](../config/reduction.yaml)，用于一次实验或一次归约任务。以下字段必须由用户填写：
+模板位于 [`config/reduction.yaml`](../config/reduction.yaml)，用于一次实验或一次归约任务。波长必须由用户填写；距离偏移量当前暂设为 `1000.0 mm`：
 
 - `wavelength_angstrom`
-- `detector_distance_offset_mm`
+- `detector_distance_offset_mm: 1000.0`（临时开发默认值）
 
 `detector_distance_offset_mm` 定义为：
 
@@ -415,7 +416,7 @@ detector_distance_mm
 + detector_distance_offset_mm
 ```
 
-偏移量可能为正或负。样品台重新安装后应重新标定。硬脂酸银标样的具体标定算法尚未实现。
+偏移量可能为正或负。`1000.0 mm` 仅用于当前无校正径向平均流程，必须在 metadata 中标记为临时来源；样品台重新安装后应重新标定。硬脂酸银标样的具体标定算法尚未实现。
 
 ### 7.4 派生字段不能覆盖
 
@@ -425,7 +426,7 @@ detector_distance_mm
 - `beam_center_x_pixel`
 - `beam_center_y_pixel`
 
-它们必须分别由 Scan 与标定偏移量计算，或通过 `beam_center` 参数注入。这样可以避免用户配置与测量事实、寻心结果产生多个相互冲突的来源。
+它们必须分别由 Scan 与标定偏移量计算，或通过 `beam_center` 参数注入。省略 `beam_center` 时，配置读取器按 `((width - 1) / 2, (height - 1) / 2)` 生成临时几何中心；`128×128` 探测器对应 `(63.5, 63.5)`。这样可以避免用户配置与测量事实、寻心结果产生多个相互冲突的来源。
 
 ### 7.5 配置错误策略
 
@@ -521,6 +522,27 @@ q = (4 * pi / wavelength_angstrom) * sin(two_theta / 2)
 
 [`create_q_bin_edges()`](../src/sans_reduction/reduction/q_range.py) 根据最终范围、`q_binning` 和 `q_bin_count` 创建只读边界数组。线性模式使用等差边界，对数模式使用等比边界；边界数量始终为 `q_bin_count + 1`。最后一个边界由后续径向平均按照包含右端点的语义处理。
 
+### 8.6 径向平均
+
+[`radial_average()`](../src/sans_reduction/reduction/radial_average.py) 接收二维强度、逐像素方差、q-map 和 q-bin edges，执行无权重算术平均并直接构造 `IqCurve`。当前版本不接受 mask，也不执行背景、灵敏度、立体角、透射率、厚度或绝对强度校正。
+
+对包含 `N` 个像素的非空 bin：
+
+```text
+q_bin = sum(q_i) / N
+I_bin = sum(I_i) / N
+variance_stat = sum(variance_i) / N**2
+```
+
+monitor 模式的公共相对尺度误差 `r` 在 bin 层加入：
+
+```text
+variance_total = variance_stat + (I_bin * r)**2
+uncertainty = sqrt(variance_total)
+```
+
+该尺度项在不同 q-bin 之间相关，结果 metadata 会保留这一事实。空 bin 会被删除而不是输出零或 `NaN`；最后一个区间包含其右端点，确保最大 q 像素不会遗漏。输出单位沿用归一化结果，仍是 `counts`、`counts_per_hour` 或 `counts_per_million_monitor`，不能标记为绝对单位 `1/cm`。
+
 ## 9. 公共 API 与当前工作流
 
 当前正式导出接口包括：
@@ -534,6 +556,7 @@ from sans_reduction.reduction import (
     calculate_q_map,
     create_q_bin_edges,
     normalize_detector_data,
+    radial_average,
     resolve_q_range,
 )
 from sans_reduction.io import (
@@ -559,7 +582,7 @@ scan = read_ascii_scan("data/sample.txt")
 config = read_reduction_config(
     "config/reduction.yaml",
     scan=scan,
-    beam_center=(63.5, 63.5),
+    overrides={"wavelength_angstrom": 5.0},
 )
 
 normalized = normalize_detector_data(
@@ -573,11 +596,29 @@ normalized = normalize_detector_data(
 q_map = calculate_q_map(scan.detector_shape, config)
 q_range = resolve_q_range(q_map, config)
 q_bin_edges = create_q_bin_edges(q_range, config)
+curve = radial_average(
+    normalized.intensity,
+    normalized.variance,
+    q_map,
+    q_bin_edges,
+    source_scan_id=scan.scan_id,
+    intensity_unit=normalized.intensity_unit,
+    relative_scale_uncertainty=(
+        normalized.relative_scale_uncertainty
+    ),
+    metadata={
+        "geometry": {
+            "beam_center_source": "detector_geometric_center",
+            "detector_distance_offset_mm": 1000.0,
+            "detector_distance_offset_source": "temporary_default",
+        },
+    },
+)
 
 write_scan_json(scan, "output/sample.json")
 ```
 
-这里展示的模块可以独立完成归一化、q-map、范围解析和分箱边界生成，但尚未被正式 reduction pipeline 编排。示例把原始非负计数本身作为泊松方差初值；经过其他校正的数据必须传入相应的真实方差。当前不存在稳定的 `reduce_scan()` 公共接口，不应在下游代码中自行假定其函数签名。
+这里展示的模块可以组合生成未经 mask、校正和绝对标定的相对强度 `IqCurve`，但尚未被正式 reduction pipeline 编排。示例把原始非负计数本身作为泊松方差初值；经过其他校正的数据必须传入相应的真实方差。当前不存在稳定的 `reduce_scan()` 公共接口，不应在下游代码中自行假定其函数签名。
 
 ### 9.1 CLI
 
@@ -597,7 +638,7 @@ sans-reduce convert <input.txt> -o <output.json>
 2. 类型正确但数值、格式或字段组合非法时使用 `ValueError`。
 3. 文件不存在时使用 `FileNotFoundError`。
 4. 不静默修复损坏的科学元数据。
-5. 不用默认值掩盖必须由实验或标定提供的数据。
+5. 标定参数不得被无来源的默认值静默替代；开发阶段的临时默认值必须明确标注，并随结果记录来源。
 6. 构造成功的数据对象必须满足其结构不变量。
 7. 科学合理性校验与数据结构校验应明确分层。
 8. 包装底层异常时应保留字段名或配置来源，便于定位错误。
@@ -614,8 +655,12 @@ sans-reduce convert <input.txt> -o <output.json>
 | `test_iq_curve.py` | IqCurve 类型、不变量和不可变性 |
 | `test_reduction_config.py` | 配置默认值、范围和条件依赖 |
 | `test_config_reader.py` | YAML 解析、来源优先级和派生参数 |
+| `test_normalization.py` | monitor/time/none 归一化与方差传播 |
+| `test_q_mapping.py` | 像素几何到 q 的映射及边界条件 |
+| `test_q_range.py` | 自动 q 范围、手动边界和分箱边界解析 |
+| `test_radial_average.py` | 无 mask 径向平均、误差传播与简化端到端流程 |
 
-真实 Silver 文件用于 Reader 行为验证。将来实现科学算法后，还必须增加具有已知结果的科学回归数据，不能只验证“程序没有报错”。
+真实 Silver 文件用于 Reader 行为验证；当前 q 映射、范围解析和径向平均主要使用解析几何与合成数据验证。进入正式数据处理前，还应加入已知标准样品或受控参考数据的科学回归测试。
 
 ### 11.2 模块完成标准
 
@@ -724,7 +769,7 @@ refactor(scan)!: 调整 Scan 公共字段
 4. **q 范围解析**：已实现自动覆盖、可选 mask、单侧手动边界和线性/对数分箱边界。
 5. **归一化模块**：已实现每百万 monitor 计数、每小时和 none 三种模式，并传播逐像素方差。
 6. **基础 mask 与校正管线**：逐项实现已预留开关，明确顺序和误差传播。
-7. **径向平均模块**：计算 q-bin 中心、`I(q)`、不确定度和有效像素数。
+7. **径向平均模块**：已实现无 mask 算术平均、逐像素方差传播、monitor 公共尺度误差和空 bin 过滤。
 8. **结果构造和 Writer**：生成 `IqCurve` 并定义稳定的 I(q) 文件格式。
 9. **reduction pipeline**：提供统一、可测试的 `reduce_scan()` 类公共入口。
 10. **CLI 接入**：让 `sans-reduce reduce` 调用正式 pipeline。
