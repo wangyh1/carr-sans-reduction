@@ -53,7 +53,7 @@ Scan + 谱仪 YAML + 用户 YAML + 束流中心
      → ReductionConfig
 ```
 
-`IqCurve` 数据模型已经完成，但生成它所需的校正、q 映射和径向平均算法尚未接入正式处理管线。
+`IqCurve` 数据模型、独立 q-map 计算和 q 范围解析已经完成，但生成曲线所需的校正和径向平均算法尚未接入正式处理管线。
 
 ### 2.1 功能状态
 
@@ -68,8 +68,8 @@ Scan + 谱仪 YAML + 用户 YAML + 束流中心
 | 样品—探测器距离求值 | 已实现 | 电机读数与标定偏移量相加 |
 | 束流中心算法 | 未实现 | `config_reader` 接收外部寻心结果 |
 | 硬脂酸银距离标定 | 未实现 | 当前由用户提供已标定的偏移量 |
-| 自动 q 范围 | 未实现 | 配置中的 `None` 为后续算法保留 |
-| pixel-to-q 映射 | 未实现 | 后续 reduction 模块 |
+| 自动 q 范围 | 已实现 | 支持有效像素 mask 和单侧手动覆盖 |
+| pixel-to-q 映射 | 已实现 | `calculate_q_map()` 返回只读二维 q-map |
 | monitor/time 归一化 | 接口已预留 | 模式和 Scan 数据已存在，算法未接入 |
 | 科学校正流程 | 接口已预留 | 开关与标量参数已定义，算法未实现 |
 | 径向平均和误差传播 | 未实现 | 后续生成 `IqCurve` |
@@ -92,7 +92,9 @@ src/sans_reduction/
 │   ├── scan.py
 │   └── iq_curve.py
 ├── reduction/
-│   └── config.py
+│   ├── config.py
+│   ├── q_mapping.py
+│   └── q_range.py
 └── resources/
     └── instruments/
         └── carr.yaml
@@ -111,7 +113,9 @@ test/
 ├── test_io_pipeline.py
 ├── test_iq_curve.py
 ├── test_reduction_config.py
-└── test_config_reader.py
+├── test_config_reader.py
+├── test_q_mapping.py
+└── test_q_range.py
 ```
 
 模块职责如下：
@@ -464,11 +468,34 @@ monitor 是位于前端、探测效率较低的中子监测探测器。`monitor_
 
 `monitor_counts` 和 `count_time` 均来自 ASCII 头部，属于测量事实，不放入用户 YAML。`count_time` 在 `Scan` 中表示整数秒。`normalization_mode` 决定后续归约算法选择 monitor、time 或不归一化。
 
-### 8.4 q 范围
+### 8.4 pixel-to-q 映射
 
-默认 q 范围应由 q-map 中有效、有限的探测器像素自动确定。当前版本尚未实现 q-map，也没有 beamstop mask，因此配置中的空 q 边界只是对后续自动计算的明确约定。
+[`calculate_q_map()`](../src/sans_reduction/reduction/q_mapping.py) 接收探测器矩阵形状和已解析的 `ReductionConfig`，返回同形状、只读的 `float64` 二维数组，单位为 `1/angstrom`。该模块只执行平面探测器几何计算，不读取文件、不访问探测器计数，也不执行 mask、q 分箱或径向平均。
 
-用户可以只覆盖 q 下限、只覆盖 q 上限或同时覆盖两者。后续实现必须将手动边界与自动覆盖范围一致地合并，并明确处理越界情况。
+对像素中心 `(x, y)`，首先计算它相对束流中心的物理偏移：
+
+```text
+dx = (x - beam_center_x_pixel) * pixel_size_x_mm
+dy = (y - beam_center_y_pixel) * pixel_size_y_mm
+r  = hypot(dx, dy)
+```
+
+设轴向样品—探测器距离为 `L`，则：
+
+```text
+two_theta = atan2(r, L)
+q = (4 * pi / wavelength_angstrom) * sin(two_theta / 2)
+```
+
+实现使用完整三角关系而不是小角近似。束流中心可以是亚像素坐标或位于矩阵范围之外；`motor_positions[1]` 不重复参与计算。第一版假定探测器为垂直于入射束的平面，暂不处理探测器倾斜、重力、波长展宽和几何参数不确定度。
+
+### 8.5 q 范围
+
+[`resolve_q_range()`](../src/sans_reduction/reduction/q_range.py) 根据 q-map 和可选布尔 `valid_pixel_mask` 计算自动覆盖范围。未提供 mask 时使用全部有限像素，因此当前得到的是几何覆盖范围；后续 beamstop、坏像素、灵敏度和用户 mask 可以通过同一参数接入。
+
+线性分箱允许自动下限为零；对数分箱会排除零并使用最小正 q。用户可以只覆盖 q 下限、只覆盖 q 上限或同时覆盖两者。手动边界必须位于 mask 后的自动覆盖范围内，越界时直接报错而不静默裁剪。结果保存自动范围、最终范围以及每侧边界的 `auto` 或 `manual` 来源。
+
+[`create_q_bin_edges()`](../src/sans_reduction/reduction/q_range.py) 根据最终范围、`q_binning` 和 `q_bin_count` 创建只读边界数组。线性模式使用等差边界，对数模式使用等比边界；边界数量始终为 `q_bin_count + 1`。最后一个边界由后续径向平均按照包含右端点的语义处理。
 
 ## 9. 公共 API 与当前工作流
 
@@ -476,7 +503,13 @@ monitor 是位于前端、探测效率较低的中子监测探测器。`monitor_
 
 ```python
 from sans_reduction.models import Scan, IqCurve
-from sans_reduction.reduction import ReductionConfig
+from sans_reduction.reduction import (
+    ReductionConfig,
+    ResolvedQRange,
+    calculate_q_map,
+    create_q_bin_edges,
+    resolve_q_range,
+)
 from sans_reduction.io import (
     DEFAULT_INSTRUMENT_CONFIG_PATH,
     read_ascii_scan,
@@ -503,10 +536,14 @@ config = read_reduction_config(
     beam_center=(63.5, 63.5),
 )
 
+q_map = calculate_q_map(scan.detector_shape, config)
+q_range = resolve_q_range(q_map, config)
+q_bin_edges = create_q_bin_edges(q_range, config)
+
 write_scan_json(scan, "output/sample.json")
 ```
 
-这里构造出的 `config` 尚未被正式 reduction pipeline 消费。当前不存在稳定的 `reduce_scan()` 公共接口，不应在下游代码中自行假定其函数签名。
+这里构造出的 `config` 可以用于独立生成 q-map、解析范围并创建分箱边界，但尚未被正式 reduction pipeline 消费。当前不存在稳定的 `reduce_scan()` 公共接口，不应在下游代码中自行假定其函数签名。
 
 ### 9.1 CLI
 
@@ -649,8 +686,8 @@ refactor(scan)!: 调整 Scan 公共字段
 
 1. **束流中心模块**：默认使用直接束数据，输出 `(x_pixel, y_pixel)`。
 2. **距离标定模块**：使用硬脂酸银标样求 `detector_distance_offset_mm`。
-3. **q-map 模块**：根据波长、距离、像素尺寸和束流中心计算每个像素的 q。
-4. **q 范围解析**：结合探测器有效覆盖范围和可选手动边界。
+3. **q-map 模块**：基础几何计算已实现；合入正式归约前仍需使用已知几何或标准样品进行科学验证。
+4. **q 范围解析**：已实现自动覆盖、可选 mask、单侧手动边界和线性/对数分箱边界。
 5. **归一化模块**：实现 monitor、time 和 none 三种模式。
 6. **基础 mask 与校正管线**：逐项实现已预留开关，明确顺序和误差传播。
 7. **径向平均模块**：计算 q-bin 中心、`I(q)`、不确定度和有效像素数。
