@@ -24,7 +24,7 @@
 | monitor/time/none 归一化 | 已实现 |
 | 无 mask 径向平均和不确定度传播 | 已实现 |
 | 背景、透射率和灵敏度等校正 | 尚未实现 |
-| `I(q)` 文件输出 | 尚未实现 |
+| 版本化 `I(q)` ASCII 文件输出 | 已实现 |
 
 当前可用数据流：
 
@@ -41,6 +41,9 @@ Scan + ReductionConfig
 
 归一化强度 + 方差 + q-map + q-bin edges
 → 相对强度 IqCurve
+
+IqCurve
+→ 带 metadata 的 UTF-8 I(q) ASCII 文件
 ```
 
 目标数据流：
@@ -198,6 +201,24 @@ Reader 会将以下头字段提升为 `Scan` 的明确类型字段：
 
 JSON 文件主要用于检查解析结果和保存结构化 `Scan`。它不是最终的 `I(q)` 数据格式。
 
+## I(q) 输出
+
+[`write_iq_curve()`](src/sans_reduction/io/iq_writer.py) 将 `IqCurve` 写成版本化 UTF-8 文本：
+
+```python
+from sans_reduction.io import write_iq_curve
+
+write_iq_curve(curve, "output/sample.iq")
+```
+
+文件头以 `#` 开头，保存格式版本、原始 scan ID、单位、数据点数和单行 JSON metadata。数据区使用 Tab 分隔的四列：
+
+```text
+q    intensity    uncertainty    n_pixels
+```
+
+浮点数使用足以往返保存 `float64` 的 17 位有效数字。Writer 默认拒绝覆盖已有文件；确需替换时显式传入 `overwrite=True`。它只序列化已有结果，不改变强度、不确定度或单位。
+
 ## 归约配置
 
 项目将配置分为两类：
@@ -265,9 +286,11 @@ from sans_reduction.reduction import (
     resolve_q_range,
 )
 from sans_reduction.io import (
+    IQ_ASCII_FORMAT_VERSION,
     read_ascii_scan,
     read_config_mapping,
     read_reduction_config,
+    write_iq_curve,
     write_scan_json,
 )
 ```
@@ -278,7 +301,7 @@ from sans_reduction.io import (
 
 ### 为什么没有生成 I(q)？
 
-当前 `convert` 命令只负责将 ASCII 数据转换为结构化 `Scan` JSON。q-map、q 范围、归一化和简化径向平均已经提供独立 Python API，但尚未接入 `reduce` 命令，也没有正式的 `I(q)` Writer。当前结果不包含 mask、科学校正或绝对标定。
+当前 `convert` 命令只负责将 ASCII 数据转换为结构化 `Scan` JSON。q-map、q 范围、归一化、简化径向平均和 `I(q)` Writer 已经提供独立 Python API，但尚未由 `reduce` 命令统一编排。当前结果不包含 mask、科学校正或绝对标定。
 
 ### 为什么 `reduce` 命令没有输出？
 
@@ -303,7 +326,7 @@ from sans_reduction.io import (
 5. monitor/time/none 归一化（已实现）；
 6. mask、背景、透射率和灵敏度等校正；
 7. 无 mask 径向平均和不确定度传播（已实现）；
-8. `IqCurve` 和 I(q) 文件输出；
+8. `IqCurve` 和版本化 I(q) ASCII 文件输出（已实现）；
 9. 完整 `reduce` 命令和批处理。
 
 ## 开发和测试

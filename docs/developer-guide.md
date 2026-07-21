@@ -53,7 +53,7 @@ Scan + 谱仪 YAML + 用户 YAML + 束流中心
      → ReductionConfig
 ```
 
-`IqCurve` 数据模型、独立 q-map 计算、q 范围解析、二维归一化和无 mask 径向平均已经完成，但科学校正尚未接入正式处理管线。
+`IqCurve` 数据模型、独立 q-map 计算、q 范围解析、二维归一化、无 mask 径向平均和 I(q) ASCII Writer 已经完成，但科学校正尚未接入正式处理管线。
 
 ### 2.1 功能状态
 
@@ -73,6 +73,7 @@ Scan + 谱仪 YAML + 用户 YAML + 束流中心
 | monitor/time/none 归一化 | 已实现 | 同时缩放强度和逐像素方差 |
 | 科学校正流程 | 接口已预留 | 开关与标量参数已定义，算法未实现 |
 | 无 mask 径向平均和误差传播 | 已实现 | 生成相对强度 `IqCurve` |
+| `I(q)` ASCII 输出 | 已实现 | UTF-8、版本化头部和四列数值数据 |
 | CLI `convert` | 已实现 | ASCII 转换为 Scan JSON |
 | CLI `reduce` | 接口已预留 | 当前只记录未实现警告 |
 
@@ -87,6 +88,7 @@ src/sans_reduction/
 ├── io/
 │   ├── ascii_reader.py
 │   ├── config_reader.py
+│   ├── iq_writer.py
 │   └── json_writer.py
 ├── models/
 │   ├── scan.py
@@ -111,6 +113,7 @@ reference/
 
 test/
 ├── test_ascii_reader.py
+├── test_iq_writer.py
 ├── test_json_writer.py
 ├── test_io_pipeline.py
 ├── test_iq_curve.py
@@ -253,7 +256,7 @@ time = 1:28:31
 | `ReductionConfig` | 一次归约采用的完整参数 | 否 | 冻结，不可修改 |
 | `IqCurve` | 一次归约的最终一维结果 | 否 | 冻结，数组只读 |
 
-## 5. ASCII 输入与 JSON 输出
+## 5. ASCII 输入与结果输出
 
 ### 5.1 ASCII Reader
 
@@ -295,6 +298,32 @@ Writer 会按需创建输出目录，并将：
 - `parameters` 和 `processing_info` 保留为对象。
 
 当前 JSON 是 `Scan` 的交换和检查格式，不是最终的 `I(q)` 输出格式。
+
+### 5.3 I(q) ASCII Writer
+
+公共入口：
+
+```python
+from sans_reduction.io import write_iq_curve
+
+write_iq_curve(curve, "output/sample.iq")
+```
+
+[`write_iq_curve()`](../src/sans_reduction/io/iq_writer.py) 只接受已经满足不变量的 `IqCurve`，不在输出阶段重新计算或改变科学结果。输出采用 UTF-8 和 `\n` 换行，结构为：
+
+```text
+# format: carr-sans-reduction-iq-ascii
+# format_version: 1
+# source_scan_id: "sample_001"
+# q_unit: "1/angstrom"
+# intensity_unit: "counts_per_hour"
+# point_count: 128
+# metadata_json: {...}
+# columns: q<TAB>intensity<TAB>uncertainty<TAB>n_pixels
+0.001<TAB>12.5<TAB>0.4<TAB>16
+```
+
+scan ID 和单位按 JSON 字符串编码，避免换行或特殊字符破坏头部；metadata 使用禁止 `NaN`/`Infinity` 的紧凑 JSON。浮点列采用 17 位有效数字，可往返保存 `float64`；像素数保持十进制整数。默认使用独占创建模式保护已有结果，只有 `overwrite=True` 才允许替换。序列化校验在创建目录和文件之前执行，非法 metadata 不会留下空结果文件。
 
 ## 6. `ReductionConfig` 配置契约
 
@@ -561,9 +590,11 @@ from sans_reduction.reduction import (
 )
 from sans_reduction.io import (
     DEFAULT_INSTRUMENT_CONFIG_PATH,
+    IQ_ASCII_FORMAT_VERSION,
     read_ascii_scan,
     read_config_mapping,
     read_reduction_config,
+    write_iq_curve,
     write_scan_json,
 )
 ```
@@ -574,6 +605,7 @@ from sans_reduction.io import (
 from sans_reduction.io import (
     read_ascii_scan,
     read_reduction_config,
+    write_iq_curve,
     write_scan_json,
 )
 
@@ -616,9 +648,10 @@ curve = radial_average(
 )
 
 write_scan_json(scan, "output/sample.json")
+write_iq_curve(curve, "output/sample.iq")
 ```
 
-这里展示的模块可以组合生成未经 mask、校正和绝对标定的相对强度 `IqCurve`，但尚未被正式 reduction pipeline 编排。示例把原始非负计数本身作为泊松方差初值；经过其他校正的数据必须传入相应的真实方差。当前不存在稳定的 `reduce_scan()` 公共接口，不应在下游代码中自行假定其函数签名。
+这里展示的模块可以组合生成并输出未经 mask、校正和绝对标定的相对强度 `IqCurve`，但尚未被正式 reduction pipeline 编排。示例把原始非负计数本身作为泊松方差初值；经过其他校正的数据必须传入相应的真实方差。当前不存在稳定的 `reduce_scan()` 公共接口，不应在下游代码中自行假定其函数签名。
 
 ### 9.1 CLI
 
@@ -650,6 +683,7 @@ sans-reduce convert <input.txt> -o <output.json>
 | 测试文件 | 覆盖范围 |
 |---|---|
 | `test_ascii_reader.py` | 头部、矩阵、字段提升、时间和非法输入 |
+| `test_iq_writer.py` | I(q) 版本头、数值精度、metadata、路径和覆盖保护 |
 | `test_json_writer.py` | Scan JSON 结构和目录创建 |
 | `test_io_pipeline.py` | ASCII → Scan → JSON 集成流程 |
 | `test_iq_curve.py` | IqCurve 类型、不变量和不可变性 |
@@ -770,7 +804,7 @@ refactor(scan)!: 调整 Scan 公共字段
 5. **归一化模块**：已实现每百万 monitor 计数、每小时和 none 三种模式，并传播逐像素方差。
 6. **基础 mask 与校正管线**：逐项实现已预留开关，明确顺序和误差传播。
 7. **径向平均模块**：已实现无 mask 算术平均、逐像素方差传播、monitor 公共尺度误差和空 bin 过滤。
-8. **结果构造和 Writer**：生成 `IqCurve` 并定义稳定的 I(q) 文件格式。
+8. **结果构造和 Writer**：已实现 `IqCurve` 和版本化 UTF-8 I(q) ASCII 文件格式。
 9. **reduction pipeline**：提供统一、可测试的 `reduce_scan()` 类公共入口。
 10. **CLI 接入**：让 `sans-reduce reduce` 调用正式 pipeline。
 
