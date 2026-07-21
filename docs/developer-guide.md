@@ -51,9 +51,14 @@ ASCII → Scan → JSON
 
 Scan + 谱仪 YAML + 用户 YAML + 束流中心
      → ReductionConfig
+
+Scan + ReductionConfig
+     → reduce_scan()
+     → 相对强度 IqCurve
+     → I(q) ASCII
 ```
 
-`IqCurve` 数据模型、独立 q-map 计算、q 范围解析、二维归一化、无 mask 径向平均和 I(q) ASCII Writer 已经完成，但科学校正尚未接入正式处理管线。
+无 mask 简化 pipeline 已经串联泊松方差初始化、二维归一化、q-map、q 范围、径向平均和 I(q) ASCII Writer。科学校正、绝对标定和 CLI `reduce` 尚未接入。
 
 ### 2.1 功能状态
 
@@ -74,6 +79,7 @@ Scan + 谱仪 YAML + 用户 YAML + 束流中心
 | 科学校正流程 | 接口已预留 | 开关与标量参数已定义，算法未实现 |
 | 无 mask 径向平均和误差传播 | 已实现 | 生成相对强度 `IqCurve` |
 | `I(q)` ASCII 输出 | 已实现 | UTF-8、版本化头部和四列数值数据 |
+| 简化 reduction pipeline | 已实现 | `reduce_scan()` 统一编排已有算法 |
 | CLI `convert` | 已实现 | ASCII 转换为 Scan JSON |
 | CLI `reduce` | 接口已预留 | 当前只记录未实现警告 |
 
@@ -96,6 +102,7 @@ src/sans_reduction/
 ├── reduction/
 │   ├── config.py
 │   ├── normalization.py
+│   ├── pipeline.py
 │   ├── q_mapping.py
 │   ├── q_range.py
 │   └── radial_average.py
@@ -120,6 +127,7 @@ test/
 ├── test_reduction_config.py
 ├── test_config_reader.py
 ├── test_normalization.py
+├── test_pipeline.py
 ├── test_q_mapping.py
 ├── test_q_range.py
 └── test_radial_average.py
@@ -131,7 +139,7 @@ test/
 |---|---|---|
 | `models` | 表示原始测量和归约结果的数据结构 | 文件读取、绘图、CLI、科学工作流编排 |
 | `io` | 解析外部文件、解析配置、序列化对象 | q 计算、校正、径向平均 |
-| `reduction` | 保存归约配置并逐步承载科学算法 | 用户交互、文件格式解析 |
+| `reduction` | 保存归约配置、科学算法和工作流编排 | 用户交互、文件格式解析 |
 | `cli` | 参数解析、日志初始化和工作流入口 | 科学算法实现 |
 | `resources` | 随包发布的谱仪固定参数 | 每次实验变化或需重新标定的参数 |
 | `config` | 用户针对一次归约填写的配置模板 | 硬编码谱仪固定参数 |
@@ -572,6 +580,25 @@ uncertainty = sqrt(variance_total)
 
 该尺度项在不同 q-bin 之间相关，结果 metadata 会保留这一事实。空 bin 会被删除而不是输出零或 `NaN`；最后一个区间包含其右端点，确保最大 q 像素不会遗漏。输出单位沿用归一化结果，仍是 `counts`、`counts_per_hour` 或 `counts_per_million_monitor`，不能标记为绝对单位 `1/cm`。
 
+### 8.7 简化 reduction pipeline
+
+[`reduce_scan()`](../src/sans_reduction/reduction/pipeline.py) 接收已经解析完成的 `Scan` 和 `ReductionConfig`，按固定顺序编排：
+
+```text
+校验 Scan 与配置
+→ 原始非负计数作为强度，并以 counts 初始化泊松方差
+→ monitor/time/none 归一化
+→ calculate_q_map()
+→ resolve_q_range()
+→ create_q_bin_edges()
+→ radial_average()
+→ IqCurve
+```
+
+pipeline 不读取文件、不解析 YAML、也不写结果文件，这些仍由 `io` 层负责。它不会原地修改 `Scan`；配置快照、归一化参数、自动/手动 q 边界来源、分箱信息和 pipeline 版本会自动写入结果 metadata。调用者可以补充样品或几何来源 metadata，但 `reduction_pipeline`、`reduction_config`、`normalization` 和 `q_range` 四个自动生成字段始终以实际计算值为准。
+
+当前版本只接受非负原始计数并使用 `variance_i = counts_i`。任一 mask、背景/暗场、灵敏度、立体角、透射率、空容器、厚度或绝对标定开关被启用时，pipeline 会抛出 `NotImplementedError`，而不是静默生成缺少所声明处理步骤的结果。
+
 ## 9. 公共 API 与当前工作流
 
 当前正式导出接口包括：
@@ -582,10 +609,12 @@ from sans_reduction.reduction import (
     NormalizationResult,
     ReductionConfig,
     ResolvedQRange,
+    SIMPLIFIED_PIPELINE_VERSION,
     calculate_q_map,
     create_q_bin_edges,
     normalize_detector_data,
     radial_average,
+    reduce_scan,
     resolve_q_range,
 )
 from sans_reduction.io import (
@@ -608,6 +637,7 @@ from sans_reduction.io import (
     write_iq_curve,
     write_scan_json,
 )
+from sans_reduction.reduction import reduce_scan
 
 scan = read_ascii_scan("data/sample.txt")
 
@@ -617,27 +647,9 @@ config = read_reduction_config(
     overrides={"wavelength_angstrom": 5.0},
 )
 
-normalized = normalize_detector_data(
-    scan.detector_data,
-    scan.detector_data,
-    normalization_mode=config.normalization_mode,
-    monitor_counts=scan.monitor_counts,
-    count_time_seconds=scan.count_time,
-)
-
-q_map = calculate_q_map(scan.detector_shape, config)
-q_range = resolve_q_range(q_map, config)
-q_bin_edges = create_q_bin_edges(q_range, config)
-curve = radial_average(
-    normalized.intensity,
-    normalized.variance,
-    q_map,
-    q_bin_edges,
-    source_scan_id=scan.scan_id,
-    intensity_unit=normalized.intensity_unit,
-    relative_scale_uncertainty=(
-        normalized.relative_scale_uncertainty
-    ),
+curve = reduce_scan(
+    scan,
+    config,
     metadata={
         "geometry": {
             "beam_center_source": "detector_geometric_center",
@@ -651,7 +663,7 @@ write_scan_json(scan, "output/sample.json")
 write_iq_curve(curve, "output/sample.iq")
 ```
 
-这里展示的模块可以组合生成并输出未经 mask、校正和绝对标定的相对强度 `IqCurve`，但尚未被正式 reduction pipeline 编排。示例把原始非负计数本身作为泊松方差初值；经过其他校正的数据必须传入相应的真实方差。当前不存在稳定的 `reduce_scan()` 公共接口，不应在下游代码中自行假定其函数签名。
+这里展示的是当前稳定的简化 Python 工作流。`reduce_scan()` 自动把原始非负计数作为泊松方差初值，并生成未经 mask、校正和绝对标定的相对强度 `IqCurve`。文件读取、配置解析和结果写出仍保持为独立 IO 步骤。
 
 ### 9.1 CLI
 
@@ -690,6 +702,7 @@ sans-reduce convert <input.txt> -o <output.json>
 | `test_reduction_config.py` | 配置默认值、范围和条件依赖 |
 | `test_config_reader.py` | YAML 解析、来源优先级和派生参数 |
 | `test_normalization.py` | monitor/time/none 归一化与方差传播 |
+| `test_pipeline.py` | 简化编排、溯源、失败保护及 I(q) Writer 集成 |
 | `test_q_mapping.py` | 像素几何到 q 的映射及边界条件 |
 | `test_q_range.py` | 自动 q 范围、手动边界和分箱边界解析 |
 | `test_radial_average.py` | 无 mask 径向平均、误差传播与简化端到端流程 |
@@ -805,7 +818,7 @@ refactor(scan)!: 调整 Scan 公共字段
 6. **基础 mask 与校正管线**：逐项实现已预留开关，明确顺序和误差传播。
 7. **径向平均模块**：已实现无 mask 算术平均、逐像素方差传播、monitor 公共尺度误差和空 bin 过滤。
 8. **结果构造和 Writer**：已实现 `IqCurve` 和版本化 UTF-8 I(q) ASCII 文件格式。
-9. **reduction pipeline**：提供统一、可测试的 `reduce_scan()` 类公共入口。
+9. **reduction pipeline**：已实现统一、可测试的无 mask `reduce_scan()` 公共入口。
 10. **CLI 接入**：让 `sans-reduce reduce` 调用正式 pipeline。
 
 每个科学算法进入 `master` 前，除软件单元测试外，还应有已知标准样品或可信参考实现的结果对比。

@@ -2,10 +2,10 @@
 
 面向 CARR 堆中子小角散射（SANS）谱仪的 Python 数据处理工具。
 
-项目计划将谱仪产生的 ASCII 原始探测器数据转换为可追溯的一维 `I(q)` 曲线。目前仍处于早期开发阶段，已经完成原始文件读取、`Scan` 数据建模、JSON 归档、归约配置解析、pixel-to-q 映射、q 范围解析、二维归一化和无 mask 径向平均；完整科学归约尚未实现。
+项目计划将谱仪产生的 ASCII 原始探测器数据转换为可追溯的一维 `I(q)` 曲线。目前仍处于早期开发阶段，已经完成原始文件读取、数据建模、配置解析、无 mask 简化归约 pipeline 和版本化文本输出；完整科学归约尚未实现。
 
 > [!IMPORTANT]
-> 当前版本不能生成正式的 `I(q)` 结果，也不应直接用于发表数据或正式实验结论。现阶段可用功能主要用于检查、结构化和归档原始测量数据。
+> 当前版本可以生成用于开发验证的简化相对强度 `I(q)`，但不包含 mask、科学校正或绝对标定，不能直接用于发表数据或正式实验结论。
 
 ## 当前状态
 
@@ -25,6 +25,7 @@
 | 无 mask 径向平均和不确定度传播 | 已实现 |
 | 背景、透射率和灵敏度等校正 | 尚未实现 |
 | 版本化 `I(q)` ASCII 文件输出 | 已实现 |
+| 无 mask 简化 `reduce_scan()` pipeline | 已实现 |
 
 当前可用数据流：
 
@@ -42,7 +43,9 @@ Scan + ReductionConfig
 归一化强度 + 方差 + q-map + q-bin edges
 → 相对强度 IqCurve
 
-IqCurve
+Scan + ReductionConfig
+→ reduce_scan()
+→ 相对强度 IqCurve
 → 带 metadata 的 UTF-8 I(q) ASCII 文件
 ```
 
@@ -279,10 +282,12 @@ from sans_reduction.reduction import (
     NormalizationResult,
     ReductionConfig,
     ResolvedQRange,
+    SIMPLIFIED_PIPELINE_VERSION,
     calculate_q_map,
     create_q_bin_edges,
     normalize_detector_data,
     radial_average,
+    reduce_scan,
     resolve_q_range,
 )
 from sans_reduction.io import (
@@ -301,7 +306,7 @@ from sans_reduction.io import (
 
 ### 为什么没有生成 I(q)？
 
-当前 `convert` 命令只负责将 ASCII 数据转换为结构化 `Scan` JSON。q-map、q 范围、归一化、简化径向平均和 `I(q)` Writer 已经提供独立 Python API，但尚未由 `reduce` 命令统一编排。当前结果不包含 mask、科学校正或绝对标定。
+当前 `convert` 命令只负责将 ASCII 数据转换为结构化 `Scan` JSON。Python API 已可通过 `reduce_scan()` 生成简化 `IqCurve`，再由 `write_iq_curve()` 输出；CLI 的 `reduce` 子命令尚未接入。当前结果不包含 mask、科学校正或绝对标定。
 
 ### 为什么 `reduce` 命令没有输出？
 
@@ -327,7 +332,8 @@ from sans_reduction.io import (
 6. mask、背景、透射率和灵敏度等校正；
 7. 无 mask 径向平均和不确定度传播（已实现）；
 8. `IqCurve` 和版本化 I(q) ASCII 文件输出（已实现）；
-9. 完整 `reduce` 命令和批处理。
+9. 无 mask 简化 `reduce_scan()` pipeline（已实现）；
+10. 完整 `reduce` 命令和批处理。
 
 ## 开发和测试
 

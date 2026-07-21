@@ -7,6 +7,7 @@ from .normalization import (
     NormalizationResult,
     normalize_detector_data,
 )
+from .pipeline import SIMPLIFIED_PIPELINE_VERSION, reduce_scan
 from .q_mapping import calculate_q_map
 from .q_range import ResolvedQRange, create_q_bin_edges, resolve_q_range
 from .radial_average import radial_average
@@ -16,10 +17,12 @@ __all__ = [
     "NormalizationResult",
     "ReductionConfig",
     "ResolvedQRange",
+    "SIMPLIFIED_PIPELINE_VERSION",
     "TIME_REFERENCE_SECONDS",
     "calculate_q_map",
     "create_q_bin_edges",
     "normalize_detector_data",
     "radial_average",
+    "reduce_scan",
     "resolve_q_range",
 ]
