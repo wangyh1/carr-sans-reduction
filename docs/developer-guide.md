@@ -53,7 +53,7 @@ Scan + 谱仪 YAML + 用户 YAML + 束流中心
      → ReductionConfig
 ```
 
-`IqCurve` 数据模型、独立 q-map 计算和 q 范围解析已经完成，但生成曲线所需的校正和径向平均算法尚未接入正式处理管线。
+`IqCurve` 数据模型、独立 q-map 计算、q 范围解析和二维归一化已经完成，但生成曲线所需的校正和径向平均算法尚未接入正式处理管线。
 
 ### 2.1 功能状态
 
@@ -70,7 +70,7 @@ Scan + 谱仪 YAML + 用户 YAML + 束流中心
 | 硬脂酸银距离标定 | 未实现 | 当前由用户提供已标定的偏移量 |
 | 自动 q 范围 | 已实现 | 支持有效像素 mask 和单侧手动覆盖 |
 | pixel-to-q 映射 | 已实现 | `calculate_q_map()` 返回只读二维 q-map |
-| monitor/time 归一化 | 接口已预留 | 模式和 Scan 数据已存在，算法未接入 |
+| monitor/time/none 归一化 | 已实现 | 同时缩放强度和逐像素方差 |
 | 科学校正流程 | 接口已预留 | 开关与标量参数已定义，算法未实现 |
 | 径向平均和误差传播 | 未实现 | 后续生成 `IqCurve` |
 | CLI `convert` | 已实现 | ASCII 转换为 Scan JSON |
@@ -93,6 +93,7 @@ src/sans_reduction/
 │   └── iq_curve.py
 ├── reduction/
 │   ├── config.py
+│   ├── normalization.py
 │   ├── q_mapping.py
 │   └── q_range.py
 └── resources/
@@ -114,6 +115,7 @@ test/
 ├── test_iq_curve.py
 ├── test_reduction_config.py
 ├── test_config_reader.py
+├── test_normalization.py
 ├── test_q_mapping.py
 └── test_q_range.py
 ```
@@ -468,6 +470,28 @@ monitor 是位于前端、探测效率较低的中子监测探测器。`monitor_
 
 `monitor_counts` 和 `count_time` 均来自 ASCII 头部，属于测量事实，不放入用户 YAML。`count_time` 在 `Scan` 中表示整数秒。`normalization_mode` 决定后续归约算法选择 monitor、time 或不归一化。
 
+[`normalize_detector_data()`](../src/sans_reduction/reduction/normalization.py) 接收二维强度、对应的逐像素方差以及所选模式，返回不可变的 `NormalizationResult`。输入数组不会被修改，结果数组统一转换为只读 `float64`。
+
+monitor 模式归一到每百万 monitor 计数：
+
+```text
+scale = 1_000_000 / monitor_counts
+intensity_normalized = intensity * scale
+variance_normalized = variance * scale**2
+```
+
+time 模式使用以秒表示的计数时间，归一到每小时：
+
+```text
+scale = 3_600 / count_time_seconds
+intensity_normalized = intensity * scale
+variance_normalized = variance * scale**2
+```
+
+none 模式使用单位缩放，但仍返回独立数组副本。当前模式所需的分母缺失、非整数或不大于零时会明确报错，不会自动退回其他模式。样品和每个参考 Scan 必须使用各自的 monitor 或计数时间分别归一化。
+
+monitor 的泊松相对尺度误差 `1/sqrt(monitor_counts)` 会单独保存在结果中，不加入逐像素方差。该分母由同一扫描的所有像素共享，将来应在径向平均或最终曲线阶段作为相关尺度误差处理。
+
 ### 8.4 pixel-to-q 映射
 
 [`calculate_q_map()`](../src/sans_reduction/reduction/q_mapping.py) 接收探测器矩阵形状和已解析的 `ReductionConfig`，返回同形状、只读的 `float64` 二维数组，单位为 `1/angstrom`。该模块只执行平面探测器几何计算，不读取文件、不访问探测器计数，也不执行 mask、q 分箱或径向平均。
@@ -504,10 +528,12 @@ q = (4 * pi / wavelength_angstrom) * sin(two_theta / 2)
 ```python
 from sans_reduction.models import Scan, IqCurve
 from sans_reduction.reduction import (
+    NormalizationResult,
     ReductionConfig,
     ResolvedQRange,
     calculate_q_map,
     create_q_bin_edges,
+    normalize_detector_data,
     resolve_q_range,
 )
 from sans_reduction.io import (
@@ -536,6 +562,14 @@ config = read_reduction_config(
     beam_center=(63.5, 63.5),
 )
 
+normalized = normalize_detector_data(
+    scan.detector_data,
+    scan.detector_data,
+    normalization_mode=config.normalization_mode,
+    monitor_counts=scan.monitor_counts,
+    count_time_seconds=scan.count_time,
+)
+
 q_map = calculate_q_map(scan.detector_shape, config)
 q_range = resolve_q_range(q_map, config)
 q_bin_edges = create_q_bin_edges(q_range, config)
@@ -543,7 +577,7 @@ q_bin_edges = create_q_bin_edges(q_range, config)
 write_scan_json(scan, "output/sample.json")
 ```
 
-这里构造出的 `config` 可以用于独立生成 q-map、解析范围并创建分箱边界，但尚未被正式 reduction pipeline 消费。当前不存在稳定的 `reduce_scan()` 公共接口，不应在下游代码中自行假定其函数签名。
+这里展示的模块可以独立完成归一化、q-map、范围解析和分箱边界生成，但尚未被正式 reduction pipeline 编排。示例把原始非负计数本身作为泊松方差初值；经过其他校正的数据必须传入相应的真实方差。当前不存在稳定的 `reduce_scan()` 公共接口，不应在下游代码中自行假定其函数签名。
 
 ### 9.1 CLI
 
@@ -688,7 +722,7 @@ refactor(scan)!: 调整 Scan 公共字段
 2. **距离标定模块**：使用硬脂酸银标样求 `detector_distance_offset_mm`。
 3. **q-map 模块**：基础几何计算已实现；合入正式归约前仍需使用已知几何或标准样品进行科学验证。
 4. **q 范围解析**：已实现自动覆盖、可选 mask、单侧手动边界和线性/对数分箱边界。
-5. **归一化模块**：实现 monitor、time 和 none 三种模式。
+5. **归一化模块**：已实现每百万 monitor 计数、每小时和 none 三种模式，并传播逐像素方差。
 6. **基础 mask 与校正管线**：逐项实现已预留开关，明确顺序和误差传播。
 7. **径向平均模块**：计算 q-bin 中心、`I(q)`、不确定度和有效像素数。
 8. **结果构造和 Writer**：生成 `IqCurve` 并定义稳定的 I(q) 文件格式。

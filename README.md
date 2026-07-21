@@ -2,7 +2,7 @@
 
 面向 CARR 堆中子小角散射（SANS）谱仪的 Python 数据处理工具。
 
-项目计划将谱仪产生的 ASCII 原始探测器数据转换为可追溯的一维 `I(q)` 曲线。目前仍处于早期开发阶段，已经完成原始文件读取、`Scan` 数据建模、JSON 归档、归约配置解析、pixel-to-q 映射和 q 范围解析；径向平均和完整科学归约尚未实现。
+项目计划将谱仪产生的 ASCII 原始探测器数据转换为可追溯的一维 `I(q)` 曲线。目前仍处于早期开发阶段，已经完成原始文件读取、`Scan` 数据建模、JSON 归档、归约配置解析、pixel-to-q 映射、q 范围解析和二维归一化；径向平均和完整科学归约尚未实现。
 
 > [!IMPORTANT]
 > 当前版本不能生成正式的 `I(q)` 结果，也不应直接用于发表数据或正式实验结论。现阶段可用功能主要用于检查、结构化和归档原始测量数据。
@@ -21,7 +21,7 @@
 | 样品—探测器距离标定 | 开发中 |
 | pixel-to-q 映射 | 已实现 |
 | 自动 q 范围和手动边界覆盖 | 已实现 |
-| monitor/time 归一化 | 尚未实现 |
+| monitor/time/none 归一化 | 已实现 |
 | 径向平均和不确定度传播 | 尚未实现 |
 | 背景、透射率和灵敏度等校正 | 尚未实现 |
 | `I(q)` 文件输出 | 尚未实现 |
@@ -35,6 +35,9 @@ Scan + ReductionConfig
 → q-map
 → 自动/手动 q 范围
 → q-bin edges
+
+探测器强度 + 方差 + Scan计数信息
+→ 每百万monitor计数/每小时/不归一化
 ```
 
 目标数据流：
@@ -250,10 +253,12 @@ config = read_reduction_config(
 ```python
 from sans_reduction.models import Scan, IqCurve
 from sans_reduction.reduction import (
+    NormalizationResult,
     ReductionConfig,
     ResolvedQRange,
     calculate_q_map,
     create_q_bin_edges,
+    normalize_detector_data,
     resolve_q_range,
 )
 from sans_reduction.io import (
@@ -270,7 +275,7 @@ from sans_reduction.io import (
 
 ### 为什么没有生成 I(q)？
 
-当前 `convert` 命令只负责将 ASCII 数据转换为结构化 `Scan` JSON。q-map、q 范围和分箱边界已提供独立 Python API，但尚未接入 `reduce` 命令；归一化、径向平均和 `I(q)` Writer 尚未实现。
+当前 `convert` 命令只负责将 ASCII 数据转换为结构化 `Scan` JSON。q-map、q 范围、分箱边界和归一化已提供独立 Python API，但尚未接入 `reduce` 命令；径向平均和 `I(q)` Writer 尚未实现。
 
 ### 为什么 `reduce` 命令没有输出？
 
@@ -292,7 +297,7 @@ from sans_reduction.io import (
 2. 硬脂酸银样品—探测器距离标定；
 3. pixel-to-q 映射（基础几何计算已实现，待标准样品验证）；
 4. 自动 q 范围和手动边界覆盖（已实现）；
-5. monitor/time 归一化；
+5. monitor/time/none 归一化（已实现）；
 6. mask、背景、透射率和灵敏度等校正；
 7. 径向平均和不确定度传播；
 8. `IqCurve` 和 I(q) 文件输出；
