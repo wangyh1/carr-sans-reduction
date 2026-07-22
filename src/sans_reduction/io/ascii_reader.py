@@ -5,6 +5,7 @@ This module converts instrument ASCII files
 into internal Scan objects.
 """
 
+import logging
 import math
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -14,6 +15,8 @@ import numpy as np
 
 from sans_reduction.models import Scan
 
+
+logger = logging.getLogger(__name__)
 
 _BEIJING_TIMEZONE = timezone(timedelta(hours=8))
 _MOTOR_POSITION_TOLERANCE_MM = 0.01
@@ -36,6 +39,7 @@ def read_ascii_scan(file_path: Union[str, Path]) -> Scan:
     """
 
     path = Path(file_path)
+    logger.debug("Reading ASCII scan: path=%s", path)
 
     if not path.exists():
         raise FileNotFoundError(
@@ -68,6 +72,13 @@ def read_ascii_scan(file_path: Union[str, Path]) -> Scan:
     )
 
     scan.validate()
+
+    logger.debug(
+        "ASCII scan parsed: id=%s detector_shape=%s header_fields=%d",
+        scan.scan_id,
+        scan.detector_shape,
+        len(scan.parameters),
+    )
 
     return scan
 

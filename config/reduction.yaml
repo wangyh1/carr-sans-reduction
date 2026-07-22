@@ -1,7 +1,7 @@
 # User configuration for one SANS reduction.
 
-# Required: the incident-neutron wavelength can change between experiments.
-wavelength_angstrom: null
+# Common CARR SANS wavelength. Verify it for each experiment before reduction.
+wavelength_angstrom: 6.0
 
 # Temporary default for the first radial-averaging workflow. Recalibrate after
 # reinstalling the sample stage and replace this value with the measured one.

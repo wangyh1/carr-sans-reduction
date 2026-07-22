@@ -58,7 +58,7 @@ Scan + ReductionConfig
      → I(q) ASCII
 ```
 
-无 mask 简化 pipeline 已经串联泊松方差初始化、二维归一化、q-map、q 范围、径向平均和 I(q) ASCII Writer。科学校正、绝对标定和 CLI `reduce` 尚未接入。
+无 mask 简化 pipeline 已经串联泊松方差初始化、二维归一化、q-map、q 范围、径向平均和 I(q) ASCII Writer，CLI `reduce` 也已接入该流程。科学校正和绝对标定尚未实现。
 
 ### 2.1 功能状态
 
@@ -81,7 +81,7 @@ Scan + ReductionConfig
 | `I(q)` ASCII 输出 | 已实现 | UTF-8、版本化头部和四列数值数据 |
 | 简化 reduction pipeline | 已实现 | `reduce_scan()` 统一编排已有算法 |
 | CLI `convert` | 已实现 | ASCII 转换为 Scan JSON |
-| CLI `reduce` | 接口已预留 | 当前只记录未实现警告 |
+| CLI `reduce` | 已实现 | ASCII、YAML 到简化 I(q) 文本 |
 
 ## 3. 包结构与依赖方向
 
@@ -120,6 +120,7 @@ reference/
 
 test/
 ├── test_ascii_reader.py
+├── test_cli.py
 ├── test_iq_writer.py
 ├── test_json_writer.py
 ├── test_io_pipeline.py
@@ -341,7 +342,7 @@ scan ID 和单位按 JSON 字符串编码，避免换行或特殊字符破坏头
 
 | 字段 | 单位 | 必填 | 来源/默认值 |
 |---|---|---:|---|
-| `wavelength_angstrom` | Å | 是 | 用户显式输入；不同实验可能变化 |
+| `wavelength_angstrom` | Å | 是 | 用户模板常用值 `6.0`；每次实验确认 |
 | `detector_distance_mm` | mm | 是 | `motor_positions[0] + detector_distance_offset_mm` |
 | `beam_center_x_pixel` | pixel | 是 | 外部束流寻心结果；暂缺时使用几何中心 |
 | `beam_center_y_pixel` | pixel | 是 | 外部束流寻心结果；暂缺时使用几何中心 |
@@ -434,9 +435,9 @@ pixel_size_y_mm: 5.0
 
 ### 7.3 用户配置
 
-模板位于 [`config/reduction.yaml`](../config/reduction.yaml)，用于一次实验或一次归约任务。波长必须由用户填写；距离偏移量当前暂设为 `1000.0 mm`：
+模板位于 [`config/reduction.yaml`](../config/reduction.yaml)，用于一次实验或一次归约任务。波长当前使用常用值 `6.0 Å`，距离偏移量暂设为 `1000.0 mm`：
 
-- `wavelength_angstrom`
+- `wavelength_angstrom: 6.0`（常用值，每次实验仍需确认）
 - `detector_distance_offset_mm: 1000.0`（临时开发默认值）
 
 `detector_distance_offset_mm` 定义为：
@@ -644,7 +645,6 @@ scan = read_ascii_scan("data/sample.txt")
 config = read_reduction_config(
     "config/reduction.yaml",
     scan=scan,
-    overrides={"wavelength_angstrom": 5.0},
 )
 
 curve = reduce_scan(
@@ -671,9 +671,31 @@ write_iq_curve(curve, "output/sample.iq")
 
 ```powershell
 sans-reduce convert <input.txt> -o <output.json>
+sans-reduce reduce <input.txt> --config <reduction.yaml> -o <output.iq>
 ```
 
-`sans-reduce reduce` 目前只是占位入口，会记录“尚未实现”的警告，不会生成 `I(q)`。
+`reduce` 负责 CLI 边界的文件路径和交互参数，随后严格按以下顺序调用正式 API：
+
+```text
+read_ascii_scan()
+→ read_reduction_config()
+→ reduce_scan()
+→ write_iq_curve()
+```
+
+`--beam-center X_PIXEL Y_PIXEL` 可注入显式束流中心；省略时由配置读取器使用几何中心。`--instrument-config` 可替换随包谱仪配置。输出默认受覆盖保护，只有 `--overwrite` 才会替换已有文件。CLI 会在 metadata 中记录三个输入文件的绝对路径、束流中心来源和解析后的距离偏移量。
+
+命令成功返回退出码 `0`；预期的文件、配置、输入数据、未实现校正或覆盖冲突错误会记录简洁原因并返回 `1`。普通模式不输出 traceback，`--verbose` 会把异常栈写入 DEBUG 日志以便排查。科学算法仍全部位于 `reduction`，CLI 不复制任何计算逻辑。
+
+### 9.2 日志边界
+
+只有 [`cli.main()`](../src/sans_reduction/cli.py) 调用 `setup_logging()`。其他模块只通过各自的 `logging.getLogger(__name__)` 发送日志，不能调用 `basicConfig()`，从而保证 notebook 或下游程序仍能自行决定日志处理方式。
+
+- INFO：记录命令开始、Scan 摘要、关键配置、曲线摘要和输出完成；
+- DEBUG：记录 ASCII/配置读取、归一化比例、q-map 范围、最终 q 边界、分箱和 Writer 细节；
+- ERROR：在 CLI 顶层统一记录可预期失败。
+
+终端日志写入标准错误流；`--log-file` 增加 UTF-8 追加模式文件处理器，不替代终端输出。`--verbose` 和 `--log-file` 是全局参数，应位于子命令之前。重复调用 `setup_logging()` 时使用 `force=True` 替换旧处理器，避免测试或嵌入调用产生重复日志。
 
 ## 10. 异常处理原则
 
@@ -695,6 +717,7 @@ sans-reduce convert <input.txt> -o <output.json>
 | 测试文件 | 覆盖范围 |
 |---|---|
 | `test_ascii_reader.py` | 头部、矩阵、字段提升、时间和非法输入 |
+| `test_cli.py` | reduce/convert、日志、退出码、覆盖和束流中心参数 |
 | `test_iq_writer.py` | I(q) 版本头、数值精度、metadata、路径和覆盖保护 |
 | `test_json_writer.py` | Scan JSON 结构和目录创建 |
 | `test_io_pipeline.py` | ASCII → Scan → JSON 集成流程 |
@@ -819,7 +842,7 @@ refactor(scan)!: 调整 Scan 公共字段
 7. **径向平均模块**：已实现无 mask 算术平均、逐像素方差传播、monitor 公共尺度误差和空 bin 过滤。
 8. **结果构造和 Writer**：已实现 `IqCurve` 和版本化 UTF-8 I(q) ASCII 文件格式。
 9. **reduction pipeline**：已实现统一、可测试的无 mask `reduce_scan()` 公共入口。
-10. **CLI 接入**：让 `sans-reduce reduce` 调用正式 pipeline。
+10. **CLI 接入**：已实现 `sans-reduce reduce` 调用简化 pipeline；批处理仍待实现。
 
 每个科学算法进入 `master` 前，除软件单元测试外，还应有已知标准样品或可信参考实现的结果对比。
 

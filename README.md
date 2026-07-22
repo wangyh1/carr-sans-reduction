@@ -26,6 +26,7 @@
 | 背景、透射率和灵敏度等校正 | 尚未实现 |
 | 版本化 `I(q)` ASCII 文件输出 | 已实现 |
 | 无 mask 简化 `reduce_scan()` pipeline | 已实现 |
+| CLI `reduce` 简化归约 | 已实现 |
 
 当前可用数据流：
 
@@ -112,14 +113,27 @@ sans-reduce convert data/sample.txt -o output/sample.json
 
 这一步是原始数据结构化归档，不是 SANS 归约。
 
+### 执行简化归约并输出 I(q)
+
+```bash
+sans-reduce reduce data/sample.txt --config config/reduction.yaml -o output/sample.iq
+```
+
+该命令依次读取 ASCII、解析配置、调用 `reduce_scan()` 并写出版本化 I(q) 文本。`--config` 是必填的用户归约配置；省略束流中心时暂用探测器几何中心。可选参数：
+
+- `--beam-center X_PIXEL Y_PIXEL`：显式提供束流中心；
+- `--instrument-config PATH`：替换随包提供的 CARR 谱仪配置；
+- `--overwrite`：明确允许覆盖已有 I(q) 文件。
+
+当前 CLI 与 Python pipeline 一样，不包含 mask、科学校正或绝对标定；如果配置启用了尚未实现的校正，命令会失败并保留原输出。
+
 ### 查看命令帮助
 
 ```bash
 sans-reduce --help
 sans-reduce convert --help
+sans-reduce reduce --help
 ```
-
-命令帮助中已经预留 `reduce` 子命令，但当前尚未实现归约流程，请勿用于生成实验结果。
 
 ## 日志
 
@@ -137,7 +151,7 @@ sans-reduce -v convert data/sample.txt -o output/sample.json
 sans-reduce --log-file logs/convert.log convert data/sample.txt -o output/sample.json
 ```
 
-`-v` 和 `--log-file` 是全局选项，应放在 `convert` 子命令之前。
+日志文件使用 UTF-8 追加写入。INFO 日志记录读取、配置解析、归约完成和结果写出等阶段；`-v` 额外记录归一化比例、q 范围和 Writer 等模块细节。`-v` 和 `--log-file` 是全局选项，应放在 `convert` 或 `reduce` 子命令之前。
 
 ## 输入文件格式
 
@@ -229,16 +243,16 @@ q    intensity    uncertainty    n_pixels
 - `src/sans_reduction/resources/instruments/carr.yaml`：随软件发布的 CARR 谱仪固定参数；
 - `config/reduction.yaml`：用户为一次实验或归约任务填写的参数。
 
-用户配置中至少需要提供：
+用户配置模板当前包含：
 
 ```yaml
-wavelength_angstrom: 5.0
+wavelength_angstrom: 6.0
 detector_distance_offset_mm: 1000.0
 ```
 
 其中：
 
-- `wavelength_angstrom` 是本次实验的入射中子波长；
+- `wavelength_angstrom` 的 `6.0 Å` 是常用波长，归约前仍应按本次实验确认；
 - `detector_distance_offset_mm` 是“实际样品—探测器距离减去束流方向电机读数”的标定偏移量；模板中的 `1000.0 mm` 只是当前简化径向平均流程的临时默认值，正式使用前必须重新标定。
 
 配置优先级为：
@@ -306,11 +320,11 @@ from sans_reduction.io import (
 
 ### 为什么没有生成 I(q)？
 
-当前 `convert` 命令只负责将 ASCII 数据转换为结构化 `Scan` JSON。Python API 已可通过 `reduce_scan()` 生成简化 `IqCurve`，再由 `write_iq_curve()` 输出；CLI 的 `reduce` 子命令尚未接入。当前结果不包含 mask、科学校正或绝对标定。
+`convert` 只负责生成结构化 `Scan` JSON；要生成简化 I(q)，应使用带 `--config` 和 `--output` 的 `reduce` 子命令。当前结果不包含 mask、科学校正或绝对标定。
 
-### 为什么 `reduce` 命令没有输出？
+### 为什么 `reduce` 拒绝覆盖输出？
 
-`reduce` 是为后续完整归约流程保留的命令入口，当前只会记录尚未实现的警告。
+为保护已有结果，I(q) Writer 默认拒绝覆盖文件。确认需要替换时添加 `--overwrite`。
 
 ### 为什么 `date` 和 `time` 不在 JSON 的 `parameters` 中？
 
@@ -333,7 +347,7 @@ from sans_reduction.io import (
 7. 无 mask 径向平均和不确定度传播（已实现）；
 8. `IqCurve` 和版本化 I(q) ASCII 文件输出（已实现）；
 9. 无 mask 简化 `reduce_scan()` pipeline（已实现）；
-10. 完整 `reduce` 命令和批处理。
+10. CLI `reduce` 简化归约（已实现）和后续批处理。
 
 ## 开发和测试
 

@@ -1,5 +1,6 @@
 """Read and resolve YAML configuration for SANS reduction."""
 
+import logging
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import fields
@@ -12,6 +13,8 @@ import yaml
 from sans_reduction.models import Scan
 from sans_reduction.reduction import ReductionConfig
 
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_INSTRUMENT_CONFIG_PATH = (
     Path(__file__).resolve().parents[1]
@@ -99,6 +102,19 @@ def read_reduction_config(
     if overrides is not None and not isinstance(overrides, Mapping):
         raise TypeError("overrides must be a mapping or None.")
 
+    logger.debug(
+        "Resolving reduction config: instrument=%s user=%s "
+        "beam_center_supplied=%s overrides=%s",
+        instrument_config_path,
+        config_path,
+        beam_center is not None,
+        (
+            sorted(repr(key) for key in overrides)
+            if overrides is not None
+            else []
+        ),
+    )
+
     instrument_values = read_config_mapping(instrument_config_path)
     user_values = read_config_mapping(config_path)
     override_values = {} if overrides is None else dict(overrides)
@@ -153,11 +169,23 @@ def read_reduction_config(
     })
 
     try:
-        return ReductionConfig(**resolved_values)
+        config = ReductionConfig(**resolved_values)
     except (TypeError, ValueError) as error:
         raise type(error)(
             f"Invalid resolved reduction configuration: {error}"
         ) from error
+
+    logger.debug(
+        "Reduction config resolved: normalization=%s q_binning=%s "
+        "q_bins=%d distance_mm=%.6g beam_center=(%.6g, %.6g)",
+        config.normalization_mode,
+        config.q_binning,
+        config.q_bin_count,
+        config.detector_distance_mm,
+        config.beam_center_x_pixel,
+        config.beam_center_y_pixel,
+    )
+    return config
 
 
 def _validate_input_fields(values: Mapping, source: Any) -> None:

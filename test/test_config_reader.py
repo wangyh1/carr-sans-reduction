@@ -78,7 +78,7 @@ def test_default_instrument_config_contains_fixed_pixel_size():
     }
 
 
-def test_user_config_template_has_temporary_distance_offset():
+def test_user_config_template_has_current_workflow_defaults():
     config_path = (
         Path(__file__).resolve().parents[1]
         / "config"
@@ -87,6 +87,7 @@ def test_user_config_template_has_temporary_distance_offset():
 
     values = read_config_mapping(config_path)
 
+    assert values["wavelength_angstrom"] == 6.0
     assert values["detector_distance_offset_mm"] == 1000.0
 
 

@@ -1,11 +1,14 @@
 """Write :class:`IqCurve` results in a stable text format."""
 
 import json
+import logging
 from pathlib import Path
 from typing import Union
 
 from sans_reduction.models import IqCurve
 
+
+logger = logging.getLogger(__name__)
 
 IQ_ASCII_FORMAT_VERSION = 1
 
@@ -34,6 +37,12 @@ def write_iq_curve(
 
     path = _as_output_path(output_path)
     text = _serialize_iq_curve(curve)
+    logger.debug(
+        "Writing I(q) curve: path=%s points=%d overwrite=%s",
+        path,
+        len(curve),
+        overwrite,
+    )
 
     if path.exists() and path.is_dir():
         raise ValueError(f"Output path is a directory: {path}")
@@ -47,6 +56,7 @@ def write_iq_curve(
     mode = "w" if overwrite else "x"
     with path.open(mode, encoding="utf-8", newline="\n") as file:
         file.write(text)
+    logger.debug("I(q) curve written: path=%s", path)
 
 
 def _as_output_path(output_path: Union[str, Path]) -> Path:

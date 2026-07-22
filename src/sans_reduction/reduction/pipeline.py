@@ -3,6 +3,7 @@
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import asdict
+import logging
 from typing import Any, Optional
 
 import numpy as np
@@ -19,6 +20,8 @@ from .q_range import (
 )
 from .radial_average import radial_average
 
+
+logger = logging.getLogger(__name__)
 
 SIMPLIFIED_PIPELINE_VERSION = 1
 
@@ -53,6 +56,13 @@ def reduce_scan(
 
     _validate_inputs(scan, config, metadata)
     _reject_unsupported_corrections(config)
+    logger.debug(
+        "Simplified reduction started: scan_id=%s detector_shape=%s "
+        "normalization=%s",
+        scan.scan_id,
+        scan.detector_shape,
+        config.normalization_mode,
+    )
 
     raw_counts = _as_poisson_counts(scan.detector_data)
     normalized = normalize_detector_data(
@@ -62,10 +72,34 @@ def reduce_scan(
         monitor_counts=scan.monitor_counts,
         count_time_seconds=scan.count_time,
     )
+    logger.debug(
+        "Detector normalization completed: mode=%s scale_factor=%.12g "
+        "intensity_unit=%s",
+        normalized.mode,
+        normalized.scale_factor,
+        normalized.intensity_unit,
+    )
 
     q_map = calculate_q_map(raw_counts.shape, config)
+    logger.debug(
+        "Detector q-map calculated: q_min=%.12g q_max=%.12g",
+        float(np.min(q_map)),
+        float(np.max(q_map)),
+    )
     q_range = resolve_q_range(q_map, config)
+    logger.debug(
+        "Q range resolved: q_min=%.12g (%s) q_max=%.12g (%s)",
+        q_range.q_min_inv_angstrom,
+        q_range.q_min_source,
+        q_range.q_max_inv_angstrom,
+        q_range.q_max_source,
+    )
     q_bin_edges = create_q_bin_edges(q_range, config)
+    logger.debug(
+        "Q-bin edges created: binning=%s bins=%d",
+        config.q_binning,
+        config.q_bin_count,
+    )
     result_metadata = _build_metadata(
         scan=scan,
         config=config,
@@ -75,7 +109,7 @@ def reduce_scan(
         metadata=metadata,
     )
 
-    return radial_average(
+    curve = radial_average(
         normalized.intensity,
         normalized.variance,
         q_map,
@@ -87,6 +121,12 @@ def reduce_scan(
         ),
         metadata=result_metadata,
     )
+    logger.debug(
+        "Simplified reduction completed: scan_id=%s output_bins=%d",
+        scan.scan_id,
+        len(curve),
+    )
+    return curve
 
 
 def _validate_inputs(
