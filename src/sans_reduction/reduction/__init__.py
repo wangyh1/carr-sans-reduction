@@ -11,13 +11,17 @@ from .pipeline import SIMPLIFIED_PIPELINE_VERSION, reduce_scan
 from .q_mapping import calculate_q_map
 from .q_range import ResolvedQRange, create_q_bin_edges, resolve_q_range
 from .radial_average import radial_average
+from .result import ReductionInputs, ReductionResult, ScanSnapshot
 
 __all__ = [
     "MONITOR_REFERENCE_COUNTS",
     "NormalizationResult",
     "ReductionConfig",
+    "ReductionInputs",
+    "ReductionResult",
     "ResolvedQRange",
     "SIMPLIFIED_PIPELINE_VERSION",
+    "ScanSnapshot",
     "TIME_REFERENCE_SECONDS",
     "calculate_q_map",
     "create_q_bin_edges",

@@ -1,9 +1,9 @@
-"""Command-line interface for CARR SANS data conversion and reduction."""
+"""Command-line interface for the CARR SANS reduction workflow."""
 
 import argparse
 import logging
-import sys
 from pathlib import Path
+import sys
 from typing import Optional, Sequence
 
 from sans_reduction.io import (
@@ -11,11 +11,15 @@ from sans_reduction.io import (
     read_ascii_scan,
     read_reduction_config,
     write_iq_curve,
-    write_scan_json,
+    write_reduction_snapshot,
 )
 from sans_reduction.logging_config import setup_logging
 from sans_reduction.models import Scan
-from sans_reduction.reduction import ReductionConfig, reduce_scan
+from sans_reduction.reduction import (
+    ReductionConfig,
+    ReductionInputs,
+    reduce_scan,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -54,32 +58,14 @@ def build_parser() -> argparse.ArgumentParser:
         dest="command",
         required=True,
     )
-
-    convert_parser = subparsers.add_parser(
-        "convert",
-        help="Convert an ASCII raw file into a JSON Scan archive",
-    )
-    convert_parser.add_argument(
-        "input",
-        type=Path,
-        help="Input ASCII raw data file",
-    )
-    convert_parser.add_argument(
-        "-o",
-        "--output",
-        type=Path,
-        required=True,
-        help="Output JSON file",
-    )
-
     reduce_parser = subparsers.add_parser(
         "reduce",
-        help="Run the simplified reduction and write an I(q) file",
+        help="Run reduction and write user plus developer outputs",
     )
     reduce_parser.add_argument(
         "input",
         type=Path,
-        help="Input ASCII raw data file",
+        help="Sample-scattering ASCII raw data file",
     )
     reduce_parser.add_argument(
         "-c",
@@ -104,37 +90,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
     reduce_parser.add_argument(
         "-o",
-        "--output",
+        "--output-dir",
         type=Path,
-        required=True,
-        help="Output I(q) text file",
+        default=Path("output"),
+        help=(
+            "Output directory (default: output); snapshots are stored in "
+            "its snapshots subdirectory"
+        ),
     )
     reduce_parser.add_argument(
         "--overwrite",
         action="store_true",
-        help="Replace an existing I(q) output file",
+        help="Replace both existing outputs for this scan",
     )
-
     return parser
 
 
-def convert_command(args: argparse.Namespace) -> None:
-    """Convert one ASCII scan to the JSON archive representation."""
-
-    logger.info("Conversion started: input=%s", args.input)
-    scan = read_ascii_scan(args.input)
-    logger.info(
-        "Scan loaded: id=%s detector_shape=%s",
-        scan.scan_id,
-        scan.detector_shape,
-    )
-
-    write_scan_json(scan, args.output)
-    logger.info("JSON archive written: output=%s", args.output)
-
-
 def reduce_command(args: argparse.Namespace) -> None:
-    """Run the simplified ASCII-to-I(q) reduction workflow."""
+    """Run sample ASCII to user I(q) and developer-snapshot reduction."""
 
     instrument_config_path = (
         DEFAULT_INSTRUMENT_CONFIG_PATH
@@ -142,10 +115,10 @@ def reduce_command(args: argparse.Namespace) -> None:
         else args.instrument_config
     )
     logger.info(
-        "Reduction started: input=%s config=%s output=%s",
+        "Reduction started: sample=%s config=%s output_dir=%s",
         args.input,
         args.config,
-        args.output,
+        args.output_dir,
     )
     logger.debug(
         "Reduction options: instrument_config=%s beam_center=%s "
@@ -157,12 +130,20 @@ def reduce_command(args: argparse.Namespace) -> None:
 
     scan = read_ascii_scan(args.input)
     logger.info(
-        "Scan loaded: id=%s detector_shape=%s count_time_s=%s "
+        "Sample scattering loaded: id=%s detector_shape=%s count_time_s=%s "
         "monitor_counts=%s",
         scan.scan_id,
         scan.detector_shape,
         scan.count_time,
         scan.monitor_counts,
+    )
+    user_output, snapshot_output = _resolve_output_paths(
+        args.output_dir, scan.scan_id
+    )
+    _preflight_outputs(
+        user_output,
+        snapshot_output,
+        overwrite=args.overwrite,
     )
 
     config = read_reduction_config(
@@ -182,32 +163,94 @@ def reduce_command(args: argparse.Namespace) -> None:
         config.beam_center_y_pixel,
     )
 
-    curve = reduce_scan(
-        scan,
+    result = reduce_scan(
+        ReductionInputs(sample_scattering=scan),
         config,
         metadata=_build_cli_metadata(
             args=args,
             scan=scan,
             config=config,
             instrument_config_path=instrument_config_path,
+            user_output=user_output,
+            snapshot_output=snapshot_output,
         ),
     )
+    curve = result.iq_curve
     logger.info(
         "Reduction completed: scan_id=%s q_points=%d "
-        "q_range=[%.8g, %.8g] intensity_unit=%s",
+        "q_range=[%.8g, %.8g] intensity_unit=%s completed_at=%s",
         curve.source_scan_id,
         len(curve),
         curve.q[0],
         curve.q[-1],
         curve.intensity_unit,
+        result.completed_at.isoformat(timespec="seconds"),
     )
 
-    write_iq_curve(
-        curve,
-        args.output,
+    write_reduction_snapshot(
+        result,
+        snapshot_output,
+        raw_input_path=args.input,
+        user_config_path=args.config,
+        instrument_config_path=instrument_config_path,
+        command_line=args.command_line,
         overwrite=args.overwrite,
     )
-    logger.info("I(q) file written: output=%s", args.output)
+    logger.info("Developer snapshot written: output=%s", snapshot_output)
+    write_iq_curve(
+        result,
+        user_output,
+        overwrite=args.overwrite,
+    )
+    logger.info("User I(q) curve written: output=%s", user_output)
+
+
+def _resolve_output_paths(
+        output_dir: Path,
+        scan_id: str,
+) -> tuple[Path, Path]:
+    """Return the two fixed output locations derived from sample scan ID."""
+
+    if not isinstance(output_dir, Path):
+        raise TypeError("output_dir must be a pathlib.Path.")
+    _validate_scan_id_filename(scan_id)
+    return (
+        output_dir / f"{scan_id}.dat",
+        output_dir / "snapshots" / f"{scan_id}.h5",
+    )
+
+
+def _validate_scan_id_filename(scan_id: str) -> None:
+    """Prevent a scientific identifier from changing output directories."""
+
+    if not isinstance(scan_id, str):
+        raise TypeError("scan_id must be a string.")
+    if not scan_id or scan_id in {".", ".."}:
+        raise ValueError("scan_id must be a non-empty file name.")
+    if any(character in scan_id for character in '<>:"/\\|?*'):
+        raise ValueError(
+            "scan_id contains a character that is unsafe in an output name."
+        )
+    if any(ord(character) < 32 for character in scan_id):
+        raise ValueError("scan_id contains a control character.")
+
+
+def _preflight_outputs(
+        user_output: Path,
+        snapshot_output: Path,
+        *,
+        overwrite: bool,
+) -> None:
+    """Check both destinations before creating either result file."""
+
+    for path in (user_output, snapshot_output):
+        if path.exists() and path.is_dir():
+            raise ValueError(f"Output path is a directory: {path}")
+        if path.exists() and not overwrite:
+            raise FileExistsError(
+                f"Output file already exists: {path}. "
+                "Use --overwrite to replace both outputs."
+            )
 
 
 def _build_cli_metadata(
@@ -216,17 +259,30 @@ def _build_cli_metadata(
         scan: Scan,
         config: ReductionConfig,
         instrument_config_path: Path,
+        user_output: Path,
+        snapshot_output: Path,
 ) -> dict:
-    """Build file and geometry provenance known at the CLI boundary."""
+    """Build file, output, and geometry provenance at the CLI boundary."""
 
     distance_offset = (
         config.detector_distance_mm - scan.motor_positions[0]
     )
     return {
         "input_files": {
-            "raw_scan": str(args.input.resolve()),
+            "sample_scattering": str(args.input.resolve()),
+            "empty_cell_scattering": None,
+            "blocked_beam": None,
             "user_config": str(args.config.resolve()),
             "instrument_config": str(instrument_config_path.resolve()),
+        },
+        "output_files": {
+            "user_iq_curve": str(user_output.resolve()),
+            "developer_snapshot": str(snapshot_output.resolve()),
+        },
+        "reference_subtraction": {
+            "empty_cell_is_background": True,
+            "empty_cell_status": "not_implemented",
+            "blocked_beam_status": "not_implemented",
         },
         "geometry": {
             "beam_center_source": (
@@ -244,7 +300,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     """Run one CLI command and return a process exit code."""
 
     parser = build_parser()
-    args = parser.parse_args(argv)
+    command_arguments = list(sys.argv[1:] if argv is None else argv)
+    args = parser.parse_args(command_arguments)
+    args.command_line = ["sans-reduce", *command_arguments]
 
     try:
         setup_logging(
@@ -260,15 +318,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     logger.debug("CLI command selected: %s", args.command)
     try:
-        if args.command == "convert":
-            convert_command(args)
-        else:
-            reduce_command(args)
+        reduce_command(args)
     except _EXPECTED_COMMAND_ERRORS as error:
         logger.error("Command '%s' failed: %s", args.command, error)
         logger.debug("Command failure details", exc_info=True)
         return 1
-
     return 0
 
 

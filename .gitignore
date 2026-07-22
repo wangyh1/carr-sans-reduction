@@ -13,7 +13,6 @@ logs/
 
 # Generated files
 output/
-*.json
 
 # Experimental data
 data/
