@@ -1,0 +1,206 @@
+"""Tests for the detailed HDF5 developer snapshot."""
+
+from datetime import datetime, timedelta, timezone
+import hashlib
+import json
+
+import h5py
+import numpy as np
+import pytest
+
+from sans_reduction.io import (
+    REDUCTION_SNAPSHOT_FORMAT_VERSION,
+    write_reduction_snapshot,
+)
+from sans_reduction.models import Scan
+from sans_reduction.reduction import (
+    ReductionConfig,
+    ReductionInputs,
+    reduce_scan,
+)
+
+
+def make_result():
+    scan = Scan(
+        scan_id="sample_001",
+        source_file="sample_001.txt",
+        end_time=datetime(
+            2026, 7, 22, 12, 0, 0,
+            tzinfo=timezone(timedelta(hours=8)),
+        ),
+        motor_positions=(500, 0),
+        count_time=1_800,
+        monitor_counts=500_000,
+        parameters={"Sample": "Ag"},
+        detector_data=np.arange(1, 17, dtype=np.int64).reshape(4, 4),
+        processing_info={"parser": "ascii"},
+    )
+    config = ReductionConfig(
+        wavelength_angstrom=6.0,
+        detector_distance_mm=1_500.0,
+        beam_center_x_pixel=1.5,
+        beam_center_y_pixel=1.5,
+        q_bin_count=2,
+        q_binning="linear",
+        normalization_mode="monitor",
+    )
+    return reduce_scan(
+        ReductionInputs(scan),
+        config,
+        metadata={"operator": "tester"},
+    )
+
+
+def make_source_files(tmp_path):
+    raw_path = tmp_path / "sample_001.txt"
+    user_path = tmp_path / "reduction.yaml"
+    instrument_path = tmp_path / "carr.yaml"
+    raw_path.write_text("# raw\n1,2\n3,4\n", encoding="utf-8")
+    user_path.write_text("wavelength_angstrom: 6.0\n", encoding="utf-8")
+    instrument_path.write_text("pixel_size_x_mm: 5.0\n", encoding="utf-8")
+    return raw_path, user_path, instrument_path
+
+
+def read_json_dataset(archive, path):
+    return json.loads(archive[path].asstr()[()])
+
+
+def test_snapshot_contains_inputs_config_intermediates_result_and_provenance(
+        tmp_path
+):
+    result = make_result()
+    raw_path, user_path, instrument_path = make_source_files(tmp_path)
+    output_path = tmp_path / "snapshots" / "sample_001.h5"
+
+    write_reduction_snapshot(
+        result,
+        output_path,
+        raw_input_path=raw_path,
+        user_config_path=user_path,
+        instrument_config_path=instrument_path,
+        command_line=["sans-reduce", "reduce", str(raw_path)],
+    )
+
+    with h5py.File(output_path, "r") as archive:
+        assert archive.attrs["format"] == "carr-sans-reduction-snapshot"
+        assert archive.attrs["format_version"] == (
+            REDUCTION_SNAPSHOT_FORMAT_VERSION
+        )
+        assert archive.attrs["sample_scan_id"] == "sample_001"
+        assert archive.attrs["reduction_completed_at"] == (
+            result.completed_at.isoformat(timespec="seconds")
+        )
+
+        np.testing.assert_array_equal(
+            archive["inputs/sample_scattering/detector_data"][:],
+            result.sample_scan.detector_data,
+        )
+        scan_metadata = read_json_dataset(
+            archive, "inputs/sample_scattering/scan_metadata_json"
+        )
+        assert scan_metadata["parameters"] == {"Sample": "Ag"}
+        assert scan_metadata["monitor_counts"] == 500_000
+        assert archive["inputs/empty_cell_scattering"].attrs[
+            "role"
+        ] == "background_empty_cell_scattering"
+        assert not archive["inputs/empty_cell_scattering"].attrs[
+            "provided"
+        ]
+        assert archive["inputs/empty_cell_scattering"].attrs[
+            "subtraction_status"
+        ] == "not_implemented"
+        assert archive["inputs/blocked_beam"].attrs[
+            "subtraction_status"
+        ] == "not_implemented"
+
+        raw_document = archive["inputs/source_documents/raw_scan"]
+        assert raw_document["text"].asstr()[()] == (
+            raw_path.read_bytes().decode("utf-8")
+        )
+        assert raw_document.attrs["sha256"] == hashlib.sha256(
+            raw_path.read_bytes()
+        ).hexdigest()
+        assert archive[
+            "inputs/source_documents/user_config/text"
+        ].asstr()[()] == user_path.read_bytes().decode("utf-8")
+        assert archive[
+            "inputs/source_documents/instrument_config/text"
+        ].asstr()[()] == instrument_path.read_bytes().decode("utf-8")
+
+        resolved_config = read_json_dataset(
+            archive,
+            "configuration/resolved_reduction_config_json",
+        )
+        assert resolved_config["wavelength_angstrom"] == 6.0
+        np.testing.assert_allclose(
+            archive["intermediate/raw_counts"][:], result.raw_counts
+        )
+        np.testing.assert_allclose(
+            archive["intermediate/raw_variance"][:], result.raw_variance
+        )
+        np.testing.assert_allclose(
+            archive["intermediate/normalized_intensity"][:],
+            result.normalization.intensity,
+        )
+        np.testing.assert_allclose(
+            archive["intermediate/normalized_variance"][:],
+            result.normalization.variance,
+        )
+        np.testing.assert_allclose(
+            archive["intermediate/q_map"][:], result.q_map
+        )
+        np.testing.assert_allclose(
+            archive["intermediate/q_bin_edges"][:], result.q_bin_edges
+        )
+        np.testing.assert_allclose(
+            archive["result/q"][:], result.iq_curve.q
+        )
+        np.testing.assert_allclose(
+            archive["result/intensity"][:], result.iq_curve.intensity
+        )
+        np.testing.assert_allclose(
+            archive["result/uncertainty"][:], result.iq_curve.uncertainty
+        )
+        np.testing.assert_array_equal(
+            archive["result/n_pixels"][:], result.iq_curve.n_pixels
+        )
+        assert archive["result"].attrs["q_unit"] == "1/angstrom"
+        assert read_json_dataset(
+            archive, "provenance/reduction_provenance_json"
+        )["operator"] == "tester"
+        assert read_json_dataset(
+            archive, "provenance/command_line_json"
+        )[:2] == ["sans-reduce", "reduce"]
+
+
+def test_snapshot_allows_omitted_source_documents_for_library_use(tmp_path):
+    output_path = tmp_path / "sample.h5"
+    write_reduction_snapshot(make_result(), output_path)
+
+    with h5py.File(output_path, "r") as archive:
+        assert not archive[
+            "inputs/source_documents/raw_scan"
+        ].attrs["provided"]
+
+
+def test_snapshot_refuses_overwrite_by_default(tmp_path):
+    output_path = tmp_path / "sample.h5"
+    write_reduction_snapshot(make_result(), output_path)
+    with pytest.raises(FileExistsError, match="overwrite=True"):
+        write_reduction_snapshot(make_result(), output_path)
+    write_reduction_snapshot(make_result(), output_path, overwrite=True)
+    assert output_path.is_file()
+
+
+def test_snapshot_validates_result_path_and_source_files(tmp_path):
+    result = make_result()
+    with pytest.raises(TypeError, match="ReductionResult"):
+        write_reduction_snapshot(object(), tmp_path / "sample.h5")
+    with pytest.raises(ValueError, match=".h5"):
+        write_reduction_snapshot(result, tmp_path / "sample.json")
+    with pytest.raises(FileNotFoundError, match="Source document"):
+        write_reduction_snapshot(
+            result,
+            tmp_path / "sample.h5",
+            raw_input_path=tmp_path / "missing.txt",
+        )

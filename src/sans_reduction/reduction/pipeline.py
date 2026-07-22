@@ -3,12 +3,13 @@
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import asdict
+from datetime import datetime, timedelta, timezone
 import logging
 from typing import Any, Optional
 
 import numpy as np
 
-from sans_reduction.models import IqCurve, Scan
+from sans_reduction.models import Scan
 
 from .config import ReductionConfig
 from .normalization import NormalizationResult, normalize_detector_data
@@ -19,9 +20,12 @@ from .q_range import (
     resolve_q_range,
 )
 from .radial_average import radial_average
+from .result import ReductionInputs, ReductionResult, ScanSnapshot
 
 
 logger = logging.getLogger(__name__)
+
+_BEIJING_TIMEZONE = timezone(timedelta(hours=8))
 
 SIMPLIFIED_PIPELINE_VERSION = 1
 
@@ -37,12 +41,12 @@ _UNSUPPORTED_CORRECTION_FLAGS = (
 
 
 def reduce_scan(
-        scan: Scan,
+        inputs: ReductionInputs,
         config: ReductionConfig,
         *,
         metadata: Optional[Mapping[str, Any]] = None,
-) -> IqCurve:
-    """Reduce one ``Scan`` to an uncorrected, relative ``IqCurve``.
+) -> ReductionResult:
+    """Reduce sample scattering and return a complete immutable result.
 
     This entry point initializes independent pixel variance with the raw
     non-negative counts (a Poisson model), applies the configured
@@ -54,8 +58,10 @@ def reduce_scan(
     raises ``NotImplementedError`` instead of silently ignoring it.
     """
 
-    _validate_inputs(scan, config, metadata)
+    _validate_inputs(inputs, config, metadata)
+    _reject_reference_inputs(inputs)
     _reject_unsupported_corrections(config)
+    scan = inputs.sample_scattering
     logger.debug(
         "Simplified reduction started: scan_id=%s detector_shape=%s "
         "normalization=%s",
@@ -65,9 +71,10 @@ def reduce_scan(
     )
 
     raw_counts = _as_poisson_counts(scan.detector_data)
+    raw_variance = raw_counts.copy()
     normalized = normalize_detector_data(
         raw_counts,
-        raw_counts,
+        raw_variance,
         normalization_mode=config.normalization_mode,
         monitor_counts=scan.monitor_counts,
         count_time_seconds=scan.count_time,
@@ -121,27 +128,45 @@ def reduce_scan(
         ),
         metadata=result_metadata,
     )
+    completed_at = datetime.now(_BEIJING_TIMEZONE).replace(microsecond=0)
+    result = ReductionResult(
+        sample_scan=ScanSnapshot.from_scan(scan),
+        empty_cell_scan=None,
+        blocked_beam_scan=None,
+        config=config,
+        raw_counts=raw_counts,
+        raw_variance=raw_variance,
+        normalization=normalized,
+        q_map=q_map,
+        q_range=q_range,
+        q_bin_edges=q_bin_edges,
+        iq_curve=curve,
+        title=f"{scan.scan_id} I(Q)",
+        completed_at=completed_at,
+        provenance=result_metadata,
+    )
     logger.debug(
         "Simplified reduction completed: scan_id=%s output_bins=%d",
         scan.scan_id,
         len(curve),
     )
-    return curve
+    return result
 
 
 def _validate_inputs(
-        scan: Scan,
+        inputs: ReductionInputs,
         config: ReductionConfig,
         metadata: Optional[Mapping[str, Any]],
 ) -> None:
     """Validate public pipeline inputs before any calculation starts."""
 
-    if not isinstance(scan, Scan):
-        raise TypeError("scan must be a Scan object.")
+    if not isinstance(inputs, ReductionInputs):
+        raise TypeError("inputs must be a ReductionInputs object.")
     if not isinstance(config, ReductionConfig):
         raise TypeError("config must be a ReductionConfig.")
     if metadata is not None and not isinstance(metadata, Mapping):
         raise TypeError("metadata must be a mapping or None.")
+    scan = inputs.sample_scattering
     if not isinstance(scan.scan_id, str):
         raise TypeError("scan.scan_id must be a string.")
     if not scan.scan_id.strip():
@@ -150,6 +175,22 @@ def _validate_inputs(
         raise TypeError("scan.detector_data must be a numpy array.")
 
     scan.validate()
+
+
+def _reject_reference_inputs(inputs: ReductionInputs) -> None:
+    """Fail explicitly until reference-signal subtraction is implemented."""
+
+    provided = []
+    if inputs.empty_cell_scattering is not None:
+        provided.append("empty_cell_scattering")
+    if inputs.blocked_beam is not None:
+        provided.append("blocked_beam")
+    if provided:
+        names = ", ".join(provided)
+        raise NotImplementedError(
+            "reference-signal subtraction is not implemented for supplied "
+            f"input(s): {names}."
+        )
 
 
 def _as_poisson_counts(detector_data: np.ndarray) -> np.ndarray:

@@ -1,7 +1,8 @@
-"""Tests for the convert and simplified reduce CLI workflows."""
+"""Tests for the production reduce-only CLI workflow."""
 
 import json
 
+import h5py
 import numpy as np
 import pytest
 
@@ -9,7 +10,7 @@ from sans_reduction.cli import build_parser, main
 
 
 def make_reduction_files(tmp_path, *, config_extra=""):
-    """Create one small ASCII scan and its reduction YAML."""
+    """Create one small ASCII sample scan and its reduction YAML."""
 
     input_path = tmp_path / "sample.txt"
     input_path.write_text(
@@ -28,7 +29,7 @@ def make_reduction_files(tmp_path, *, config_extra=""):
 
     config_path = tmp_path / "reduction.yaml"
     config_lines = [
-        "wavelength_angstrom: 5.0",
+        "wavelength_angstrom: 6.0",
         "detector_distance_offset_mm: 1000.0",
         "q_binning: linear",
         "q_bin_count: 2",
@@ -36,38 +37,39 @@ def make_reduction_files(tmp_path, *, config_extra=""):
     ]
     if config_extra:
         config_lines.append(config_extra)
-    config_path.write_text(
-        "\n".join(config_lines),
-        encoding="utf-8",
-    )
+    config_path.write_text("\n".join(config_lines), encoding="utf-8")
     return input_path, config_path
 
 
-def read_iq_header(path, field_name):
-    """Return one parsed value from an I(q) comment header."""
-
-    prefix = f"# {field_name}: "
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.startswith(prefix):
-            return line[len(prefix):]
-    raise AssertionError(f"Missing I(q) header field: {field_name}")
+def read_json_dataset(archive, path):
+    return json.loads(archive[path].asstr()[()])
 
 
 def test_reduce_parser_requires_user_config(tmp_path):
     parser = build_parser()
-
     with pytest.raises(SystemExit):
         parser.parse_args([
             "reduce",
             str(tmp_path / "sample.txt"),
-            "-o",
-            str(tmp_path / "sample.iq"),
         ])
 
 
-def test_reduce_command_writes_iq_and_stage_logs(tmp_path, capsys):
+def test_convert_command_has_been_removed(tmp_path):
+    parser = build_parser()
+    with pytest.raises(SystemExit):
+        parser.parse_args([
+            "convert",
+            str(tmp_path / "sample.txt"),
+        ])
+
+
+def test_reduce_command_writes_named_user_curve_snapshot_and_logs(
+        tmp_path, capsys
+):
     input_path, config_path = make_reduction_files(tmp_path)
-    output_path = tmp_path / "sample.iq"
+    output_dir = tmp_path / "output"
+    user_output = output_dir / "sample.dat"
+    snapshot_output = output_dir / "snapshots" / "sample.h5"
     log_path = tmp_path / "reduce.log"
 
     exit_code = main([
@@ -77,46 +79,61 @@ def test_reduce_command_writes_iq_and_stage_logs(tmp_path, capsys):
         str(input_path),
         "--config",
         str(config_path),
-        "--output",
-        str(output_path),
+        "--output-dir",
+        str(output_dir),
     ])
 
     captured = capsys.readouterr()
     assert exit_code == 0
-    assert output_path.is_file()
+    assert user_output.is_file()
+    assert snapshot_output.is_file()
     assert "Reduction started" in captured.err
-    assert "Scan loaded" in captured.err
+    assert "Sample scattering loaded" in captured.err
     assert "Configuration resolved" in captured.err
     assert "Reduction completed" in captured.err
-    assert "I(q) file written" in captured.err
+    assert "Developer snapshot written" in captured.err
+    assert "User I(q) curve written" in captured.err
 
     log_text = log_path.read_text(encoding="utf-8")
     assert "Reduction started" in log_text
-    assert "I(q) file written" in log_text
+    assert "Developer snapshot written" in log_text
+    assert "User I(q) curve written" in log_text
 
+    header = user_output.read_text(encoding="utf-8").splitlines()[:3]
+    assert header[0].startswith("sample I(Q), reduction completed at ")
+    assert header[1] == "Q\tI(Q)\tSigma I(Q)"
+    assert header[2] == "1/angstrom\tcounts\tcounts"
     values = np.loadtxt(
-        output_path,
+        user_output,
         delimiter="\t",
-        comments="#",
+        skiprows=3,
         encoding="utf-8",
     )
-    assert values.shape == (2, 4)
+    assert values.shape == (2, 3)
     np.testing.assert_allclose(values[:, 1], 10.0)
 
-    metadata = json.loads(read_iq_header(output_path, "metadata_json"))
-    assert metadata["geometry"] == {
-        "beam_center_source": "detector_geometric_center",
-        "detector_distance_offset_mm": 1000.0,
-        "detector_distance_offset_source": "resolved_configuration",
-    }
-    assert metadata["input_files"]["raw_scan"] == str(
-        input_path.resolve()
-    )
+    with h5py.File(snapshot_output, "r") as archive:
+        assert archive.attrs["sample_scan_id"] == "sample"
+        provenance = read_json_dataset(
+            archive, "provenance/reduction_provenance_json"
+        )
+        assert provenance["geometry"] == {
+            "beam_center_source": "detector_geometric_center",
+            "detector_distance_offset_mm": 1000.0,
+            "detector_distance_offset_source": "resolved_configuration",
+        }
+        assert provenance["input_files"]["sample_scattering"] == str(
+            input_path.resolve()
+        )
+        assert provenance["input_files"]["empty_cell_scattering"] is None
+        assert archive[
+            "inputs/source_documents/raw_scan/text"
+        ].asstr()[()] == input_path.read_bytes().decode("utf-8")
 
 
-def test_reduce_command_records_explicit_beam_center(tmp_path):
+def test_reduce_command_records_explicit_beam_center_in_snapshot(tmp_path):
     input_path, config_path = make_reduction_files(tmp_path)
-    output_path = tmp_path / "explicit-center.iq"
+    output_dir = tmp_path / "output"
 
     exit_code = main([
         "reduce",
@@ -126,56 +143,91 @@ def test_reduce_command_records_explicit_beam_center(tmp_path):
         "--beam-center",
         "0.25",
         "0.75",
-        "--output",
-        str(output_path),
+        "--output-dir",
+        str(output_dir),
     ])
 
     assert exit_code == 0
-    metadata = json.loads(read_iq_header(output_path, "metadata_json"))
-    assert metadata["geometry"]["beam_center_source"] == "explicit_cli"
-    config = metadata["reduction_config"]
+    with h5py.File(
+        output_dir / "snapshots" / "sample.h5", "r"
+    ) as archive:
+        provenance = read_json_dataset(
+            archive, "provenance/reduction_provenance_json"
+        )
+        config = read_json_dataset(
+            archive, "configuration/resolved_reduction_config_json"
+        )
+    assert provenance["geometry"]["beam_center_source"] == "explicit_cli"
     assert config["beam_center_x_pixel"] == 0.25
     assert config["beam_center_y_pixel"] == 0.75
 
 
-def test_reduce_command_protects_output_unless_overwrite_is_enabled(
+def test_reduce_command_protects_both_outputs_unless_overwrite_enabled(
         tmp_path, capsys
 ):
     input_path, config_path = make_reduction_files(tmp_path)
-    output_path = tmp_path / "sample.iq"
+    output_dir = tmp_path / "output"
+    user_output = output_dir / "sample.dat"
+    snapshot_output = output_dir / "snapshots" / "sample.h5"
     arguments = [
         "reduce",
         str(input_path),
         "--config",
         str(config_path),
-        "--output",
-        str(output_path),
+        "--output-dir",
+        str(output_dir),
     ]
 
     assert main(arguments) == 0
-    original_text = output_path.read_text(encoding="utf-8")
+    original_text = user_output.read_text(encoding="utf-8")
     assert main(arguments) == 1
     captured = capsys.readouterr()
-    assert "overwrite=True" in captured.err
+    assert "--overwrite" in captured.err
     assert "Traceback" not in captured.err
-    assert output_path.read_text(encoding="utf-8") == original_text
+    assert user_output.read_text(encoding="utf-8") == original_text
+    assert snapshot_output.is_file()
 
     assert main([*arguments, "--overwrite"]) == 0
-    assert output_path.read_text(encoding="utf-8") == original_text
+    assert user_output.is_file()
+    assert snapshot_output.is_file()
+
+
+def test_preflight_checks_snapshot_before_replacing_user_curve(
+        tmp_path, capsys
+):
+    input_path, config_path = make_reduction_files(tmp_path)
+    output_dir = tmp_path / "output"
+    snapshot_output = output_dir / "snapshots" / "sample.h5"
+    snapshot_output.parent.mkdir(parents=True)
+    snapshot_output.write_bytes(b"existing")
+
+    exit_code = main([
+        "reduce",
+        str(input_path),
+        "--config",
+        str(config_path),
+        "--output-dir",
+        str(output_dir),
+    ])
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "--overwrite" in captured.err
+    assert not (output_dir / "sample.dat").exists()
+    assert snapshot_output.read_bytes() == b"existing"
 
 
 def test_reduce_command_reports_expected_failure_without_traceback(
         tmp_path, capsys
 ):
     input_path, _ = make_reduction_files(tmp_path)
-
     exit_code = main([
         "reduce",
         str(input_path),
         "--config",
         str(tmp_path / "missing.yaml"),
-        "--output",
-        str(tmp_path / "sample.iq"),
+        "--output-dir",
+        str(tmp_path / "output"),
     ])
 
     captured = capsys.readouterr()
@@ -188,30 +240,28 @@ def test_reduce_command_reports_expected_failure_without_traceback(
 def test_reduce_command_rejects_unimplemented_correction(tmp_path, capsys):
     input_path, config_path = make_reduction_files(
         tmp_path,
-        config_extra="subtract_dark_current: true",
+        config_extra="subtract_empty_cell: true",
     )
-    output_path = tmp_path / "sample.iq"
-
+    output_dir = tmp_path / "output"
     exit_code = main([
         "reduce",
         str(input_path),
         "--config",
         str(config_path),
-        "--output",
-        str(output_path),
+        "--output-dir",
+        str(output_dir),
     ])
 
     captured = capsys.readouterr()
     assert exit_code == 1
-    assert "subtract_dark_current" in captured.err
-    assert not output_path.exists()
+    assert "subtract_empty_cell" in captured.err
+    assert not (output_dir / "sample.dat").exists()
+    assert not (output_dir / "snapshots" / "sample.h5").exists()
 
 
-def test_verbose_file_log_contains_library_stage_details(tmp_path):
+def test_verbose_file_log_contains_all_library_stage_details(tmp_path):
     input_path, config_path = make_reduction_files(tmp_path)
-    output_path = tmp_path / "sample.iq"
     log_path = tmp_path / "debug.log"
-
     exit_code = main([
         "--verbose",
         "--log-file",
@@ -220,8 +270,8 @@ def test_verbose_file_log_contains_library_stage_details(tmp_path):
         str(input_path),
         "--config",
         str(config_path),
-        "--output",
-        str(output_path),
+        "--output-dir",
+        str(tmp_path / "output"),
     ])
 
     assert exit_code == 0
@@ -231,54 +281,39 @@ def test_verbose_file_log_contains_library_stage_details(tmp_path):
     assert "sans_reduction.io.config_reader" in log_text
     assert "sans_reduction.reduction.pipeline" in log_text
     assert "Q range resolved" in log_text
+    assert "sans_reduction.io.snapshot_writer" in log_text
     assert "sans_reduction.io.iq_writer" in log_text
 
 
-def test_convert_command_still_writes_scan_json(tmp_path):
-    input_path, _ = make_reduction_files(tmp_path)
-    output_path = tmp_path / "sample.json"
-
-    exit_code = main([
-        "convert",
-        str(input_path),
-        "--output",
-        str(output_path),
-    ])
-
-    assert exit_code == 0
-    data = json.loads(output_path.read_text(encoding="utf-8"))
-    assert data["scan_id"] == "sample"
-    assert np.asarray(data["detector_data"]).shape == (4, 4)
-
-
-def test_log_file_is_appended_across_commands(tmp_path):
-    input_path, _ = make_reduction_files(tmp_path)
+def test_log_file_is_appended_across_reductions(tmp_path):
+    input_path, config_path = make_reduction_files(tmp_path)
     log_path = tmp_path / "commands.log"
 
-    for output_name in ("first.json", "second.json"):
+    for output_name in ("first", "second"):
         assert main([
             "--log-file",
             str(log_path),
-            "convert",
+            "reduce",
             str(input_path),
-            "--output",
+            "--config",
+            str(config_path),
+            "--output-dir",
             str(tmp_path / output_name),
         ]) == 0
 
     log_text = log_path.read_text(encoding="utf-8")
-    assert log_text.count("Conversion started") == 2
+    assert log_text.count("Reduction started") == 2
 
 
 def test_invalid_log_file_path_returns_failure(tmp_path, capsys):
-    input_path, _ = make_reduction_files(tmp_path)
-
+    input_path, config_path = make_reduction_files(tmp_path)
     exit_code = main([
         "--log-file",
         str(tmp_path),
-        "convert",
+        "reduce",
         str(input_path),
-        "--output",
-        str(tmp_path / "sample.json"),
+        "--config",
+        str(config_path),
     ])
 
     captured = capsys.readouterr()

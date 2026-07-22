@@ -4,16 +4,19 @@ from .config_reader import (
     read_config_mapping,
     read_reduction_config,
 )
-from .iq_writer import IQ_ASCII_FORMAT_VERSION, write_iq_curve
-from .json_writer import write_scan_json
+from .iq_writer import write_iq_curve
+from .snapshot_writer import (
+    REDUCTION_SNAPSHOT_FORMAT_VERSION,
+    write_reduction_snapshot,
+)
 
 
 __all__ = [
     "DEFAULT_INSTRUMENT_CONFIG_PATH",
-    "IQ_ASCII_FORMAT_VERSION",
+    "REDUCTION_SNAPSHOT_FORMAT_VERSION",
     "read_ascii_scan",
     "read_config_mapping",
     "read_reduction_config",
     "write_iq_curve",
-    "write_scan_json",
+    "write_reduction_snapshot",
 ]

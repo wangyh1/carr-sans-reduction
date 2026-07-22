@@ -1,0 +1,387 @@
+"""Write the complete developer reduction snapshot as HDF5."""
+
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, is_dataclass
+from datetime import datetime
+import hashlib
+from importlib.metadata import PackageNotFoundError, version
+import json
+import logging
+import os
+from pathlib import Path
+import platform
+import tempfile
+from typing import Any, Optional, Union
+
+import h5py
+import numpy as np
+
+from sans_reduction.reduction import ReductionResult, ScanSnapshot
+
+
+logger = logging.getLogger(__name__)
+
+REDUCTION_SNAPSHOT_FORMAT_VERSION = 1
+_UTF8 = h5py.string_dtype(encoding="utf-8")
+
+
+def write_reduction_snapshot(
+        result: ReductionResult,
+        output_path: Union[str, Path],
+        *,
+        raw_input_path: Optional[Union[str, Path]] = None,
+        user_config_path: Optional[Union[str, Path]] = None,
+        instrument_config_path: Optional[Union[str, Path]] = None,
+        command_line: Optional[Sequence[str]] = None,
+        overwrite: bool = False,
+) -> None:
+    """Persist raw inputs, resolved state, intermediates, and final I(q)."""
+
+    if not isinstance(result, ReductionResult):
+        raise TypeError("result must be a ReductionResult object.")
+    if not isinstance(overwrite, bool):
+        raise TypeError("overwrite must be a boolean.")
+    if command_line is not None and (
+        isinstance(command_line, (str, bytes))
+        or not isinstance(command_line, Sequence)
+        or any(not isinstance(item, str) for item in command_line)
+    ):
+        raise TypeError("command_line must be a sequence of strings or None.")
+
+    path = _as_hdf5_path(output_path)
+    _validate_destination(path, overwrite)
+    source_paths = {
+        "raw_scan": _as_optional_file(raw_input_path, "raw_input_path"),
+        "user_config": _as_optional_file(
+            user_config_path, "user_config_path"
+        ),
+        "instrument_config": _as_optional_file(
+            instrument_config_path, "instrument_config_path"
+        ),
+    }
+
+    logger.debug(
+        "Writing reduction snapshot: path=%s overwrite=%s",
+        path,
+        overwrite,
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    file_descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.stem}.",
+        suffix=".h5",
+        dir=path.parent,
+    )
+    os.close(file_descriptor)
+    temporary_path = Path(temporary_name)
+    try:
+        with h5py.File(temporary_path, "w") as archive:
+            _write_snapshot(
+                archive,
+                result,
+                source_paths=source_paths,
+                command_line=command_line,
+            )
+            archive.flush()
+        os.replace(temporary_path, path)
+    except BaseException:
+        temporary_path.unlink(missing_ok=True)
+        raise
+    logger.debug("Reduction snapshot written: path=%s", path)
+
+
+def _write_snapshot(
+        archive: h5py.File,
+        result: ReductionResult,
+        *,
+        source_paths: Mapping[str, Optional[Path]],
+        command_line: Optional[Sequence[str]],
+) -> None:
+    """Populate one already-open HDF5 archive."""
+
+    archive.attrs["format"] = "carr-sans-reduction-snapshot"
+    archive.attrs["format_version"] = REDUCTION_SNAPSHOT_FORMAT_VERSION
+    archive.attrs["sample_scan_id"] = result.sample_scan.scan_id
+    archive.attrs["title"] = result.title
+    archive.attrs["reduction_completed_at"] = (
+        result.completed_at.isoformat(timespec="seconds")
+    )
+
+    inputs = archive.create_group("inputs", track_order=True)
+    _write_scan_group(
+        inputs.create_group("sample_scattering", track_order=True),
+        result.sample_scan,
+        role="sample_scattering",
+    )
+    _write_reference_group(
+        inputs.create_group("empty_cell_scattering", track_order=True),
+        result.empty_cell_scan,
+        role="background_empty_cell_scattering",
+    )
+    _write_reference_group(
+        inputs.create_group("blocked_beam", track_order=True),
+        result.blocked_beam_scan,
+        role="blocked_beam",
+    )
+
+    documents = inputs.create_group("source_documents", track_order=True)
+    for name, source_path in source_paths.items():
+        _write_source_document(documents, name, source_path)
+
+    configuration = archive.create_group(
+        "configuration", track_order=True
+    )
+    _write_json_dataset(
+        configuration,
+        "resolved_reduction_config_json",
+        asdict(result.config),
+    )
+
+    intermediate = archive.create_group("intermediate", track_order=True)
+    _write_array(intermediate, "raw_counts", result.raw_counts)
+    _write_array(intermediate, "raw_variance", result.raw_variance)
+    _write_array(
+        intermediate,
+        "normalized_intensity",
+        result.normalization.intensity,
+    )
+    _write_array(
+        intermediate,
+        "normalized_variance",
+        result.normalization.variance,
+    )
+    _write_array(intermediate, "q_map", result.q_map)
+    _write_array(intermediate, "q_bin_edges", result.q_bin_edges)
+    _write_json_dataset(
+        intermediate,
+        "normalization_json",
+        {
+            "mode": result.normalization.mode,
+            "scale_factor": result.normalization.scale_factor,
+            "reference_value": result.normalization.reference_value,
+            "reference_target": result.normalization.reference_target,
+            "intensity_unit": result.normalization.intensity_unit,
+            "relative_scale_uncertainty": (
+                result.normalization.relative_scale_uncertainty
+            ),
+        },
+    )
+    _write_json_dataset(
+        intermediate,
+        "resolved_q_range_json",
+        asdict(result.q_range),
+    )
+
+    curve_group = archive.create_group("result", track_order=True)
+    _write_array(curve_group, "q", result.iq_curve.q)
+    _write_array(curve_group, "intensity", result.iq_curve.intensity)
+    _write_array(
+        curve_group, "uncertainty", result.iq_curve.uncertainty
+    )
+    _write_array(curve_group, "n_pixels", result.iq_curve.n_pixels)
+    curve_group.attrs["q_unit"] = result.iq_curve.q_unit
+    curve_group.attrs["intensity_unit"] = result.iq_curve.intensity_unit
+    _write_json_dataset(
+        curve_group,
+        "curve_metadata_json",
+        result.iq_curve.metadata,
+    )
+
+    provenance = archive.create_group("provenance", track_order=True)
+    _write_json_dataset(
+        provenance,
+        "reduction_provenance_json",
+        result.provenance,
+    )
+    _write_json_dataset(
+        provenance,
+        "software_versions_json",
+        {
+            "carr_sans_reduction": _package_version(),
+            "python": platform.python_version(),
+            "numpy": np.__version__,
+            "h5py": h5py.__version__,
+            "hdf5": h5py.version.hdf5_version,
+        },
+    )
+    _write_text_dataset(
+        provenance,
+        "command_line_json",
+        json.dumps(
+            [] if command_line is None else list(command_line),
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ),
+    )
+
+
+def _write_scan_group(
+        group: h5py.Group,
+        scan: ScanSnapshot,
+        *,
+        role: str,
+) -> None:
+    """Write one detached scan and its complete detector matrix."""
+
+    group.attrs["role"] = role
+    group.attrs["provided"] = True
+    _write_json_dataset(
+        group,
+        "scan_metadata_json",
+        {
+            "scan_id": scan.scan_id,
+            "source_file": scan.source_file,
+            "end_time": scan.end_time,
+            "motor_positions": scan.motor_positions,
+            "count_time": scan.count_time,
+            "monitor_counts": scan.monitor_counts,
+            "parameters": scan.parameters,
+            "processing_info": scan.processing_info,
+        },
+    )
+    _write_array(group, "detector_data", scan.detector_data)
+
+
+def _write_reference_group(
+        group: h5py.Group,
+        scan: Optional[ScanSnapshot],
+        *,
+        role: str,
+) -> None:
+    """Record reserved reference-input state without hiding missing science."""
+
+    group.attrs["role"] = role
+    group.attrs["subtraction_status"] = "not_implemented"
+    group.attrs["provided"] = scan is not None
+    if scan is not None:
+        _write_scan_group(group, scan, role=role)
+
+
+def _write_source_document(
+        group: h5py.Group,
+        name: str,
+        path: Optional[Path],
+) -> None:
+    """Archive one exact UTF-8 source file plus its identity."""
+
+    item = group.create_group(name, track_order=True)
+    item.attrs["provided"] = path is not None
+    if path is None:
+        return
+    content = path.read_bytes()
+    try:
+        text = content.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise ValueError(f"Source document is not UTF-8: {path}") from error
+    item.attrs["path"] = str(path.resolve())
+    item.attrs["sha256"] = hashlib.sha256(content).hexdigest()
+    item.attrs["size_bytes"] = len(content)
+    _write_text_dataset(item, "text", text)
+
+
+def _write_array(group: h5py.Group, name: str, values: np.ndarray) -> None:
+    """Write a numeric array with integrity and compression filters."""
+
+    group.create_dataset(
+        name,
+        data=np.asarray(values),
+        compression="gzip",
+        shuffle=True,
+        fletcher32=True,
+    )
+
+
+def _write_json_dataset(
+        group: h5py.Group,
+        name: str,
+        value: Any,
+) -> None:
+    """Store deterministic strict JSON in a UTF-8 scalar dataset."""
+
+    text = json.dumps(
+        _jsonable(value),
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+    _write_text_dataset(group, name, text)
+
+
+def _write_text_dataset(group: h5py.Group, name: str, text: str) -> None:
+    group.create_dataset(name, data=text, dtype=_UTF8)
+
+
+def _jsonable(value: Any) -> Any:
+    """Convert common immutable project values to plain JSON values."""
+
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, np.generic):
+        return value.item()
+    if is_dataclass(value) and not isinstance(value, type):
+        return _jsonable(asdict(value))
+    if isinstance(value, Mapping):
+        return {str(key): _jsonable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(item) for item in value]
+    raise TypeError(
+        f"Value of type {type(value).__name__} is not JSON serializable."
+    )
+
+
+def _as_hdf5_path(output_path: Union[str, Path]) -> Path:
+    try:
+        path = Path(output_path)
+    except TypeError as error:
+        raise TypeError(
+            "output_path must be a string or pathlib.Path."
+        ) from error
+    if not path.name:
+        raise ValueError("output_path must identify a file.")
+    if path.suffix.casefold() not in {".h5", ".hdf5"}:
+        raise ValueError("snapshot output_path must use .h5 or .hdf5.")
+    return path
+
+
+def _as_optional_file(
+        value: Optional[Union[str, Path]],
+        name: str,
+) -> Optional[Path]:
+    if value is None:
+        return None
+    try:
+        path = Path(value)
+    except TypeError as error:
+        raise TypeError(f"{name} must be a path or None.") from error
+    if not path.exists():
+        raise FileNotFoundError(f"Source document not found: {path}")
+    if not path.is_file():
+        raise ValueError(f"Source document path is not a file: {path}")
+    return path
+
+
+def _validate_destination(path: Path, overwrite: bool) -> None:
+    if path.exists() and path.is_dir():
+        raise ValueError(f"Output path is a directory: {path}")
+    if path.exists() and not overwrite:
+        raise FileExistsError(
+            f"Output file already exists: {path}. "
+            "Set overwrite=True to replace it."
+        )
+
+
+def _package_version() -> str:
+    try:
+        return version("carr-sans-reduction")
+    except PackageNotFoundError:
+        return "0.0.0+unknown"
+
+
+__all__ = [
+    "REDUCTION_SNAPSHOT_FORMAT_VERSION",
+    "write_reduction_snapshot",
+]
