@@ -1,5 +1,8 @@
-# Fixed hardware parameters for the current CARR SANS detector.
-# Installation-dependent calibration values do not belong in this file.
+# Administrator-managed hardware and calibration parameters for CARR SANS.
 
 pixel_size_x_mm: 5.0
 pixel_size_y_mm: 5.0
+
+# Definition: actual sample-to-detector distance minus motor_positions[0].
+# Update this after sample-stage reinstallation or through calibration software.
+detector_distance_offset_mm: 1000.0

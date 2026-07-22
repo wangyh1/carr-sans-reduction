@@ -286,8 +286,6 @@ def test_simplified_scan_to_iq_workflow_uses_temporary_geometry(tmp_path):
     config_path = tmp_path / "reduction.yaml"
     config_path.write_text(
         "\n".join([
-            "wavelength_angstrom: 5.0",
-            "detector_distance_offset_mm: 1000.0",
             "q_binning: linear",
             "q_bin_count: 2",
             "normalization_mode: none",
@@ -298,6 +296,7 @@ def test_simplified_scan_to_iq_workflow_uses_temporary_geometry(tmp_path):
     config = read_reduction_config(
         config_path,
         scan=scan,
+        wavelength_angstrom=5.0,
     )
     assert config.detector_distance_mm == 1500.0
     assert config.beam_center_x_pixel == 1.5

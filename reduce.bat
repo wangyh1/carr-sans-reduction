@@ -15,18 +15,15 @@ if not exist "%PYTHON%" (
     exit /b 1
 )
 
-if "%~1"=="" (
-    echo Usage:
-    echo   %~nx0 "path\to\sample.txt"
-    echo   %~nx0 "path\to\sample.txt" --overwrite
-    exit /b 2
-)
+if "%~1"=="" goto :usage
+if "%~2"=="" goto :usage
 
 set "OVERWRITE_ARG="
-if /I "%~2"=="--overwrite" set "OVERWRITE_ARG=--overwrite"
+if /I "%~3"=="--overwrite" set "OVERWRITE_ARG=--overwrite"
 
 "%PYTHON%" -m sans_reduction.cli reduce "%~1" ^
     --config "%CONFIG%" ^
+    --wavelength "%~2" ^
     --output-dir "%OUTPUT%" ^
     %OVERWRITE_ARG%
 
@@ -42,3 +39,9 @@ if "%EXIT_CODE%"=="0" (
 )
 
 exit /b %EXIT_CODE%
+
+:usage
+    echo Usage:
+    echo   %~nx0 "path\to\sample.txt" WAVELENGTH_ANGSTROM
+    echo   %~nx0 "path\to\sample.txt" WAVELENGTH_ANGSTROM --overwrite
+    exit /b 2

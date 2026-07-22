@@ -56,8 +56,12 @@ def make_source_files(tmp_path):
     user_path = tmp_path / "reduction.yaml"
     instrument_path = tmp_path / "carr.yaml"
     raw_path.write_text("# raw\n1,2\n3,4\n", encoding="utf-8")
-    user_path.write_text("wavelength_angstrom: 6.0\n", encoding="utf-8")
-    instrument_path.write_text("pixel_size_x_mm: 5.0\n", encoding="utf-8")
+    user_path.write_text("q_binning: linear\n", encoding="utf-8")
+    instrument_path.write_text(
+        "pixel_size_x_mm: 5.0\n"
+        "detector_distance_offset_mm: 1000.0\n",
+        encoding="utf-8",
+    )
     return raw_path, user_path, instrument_path
 
 

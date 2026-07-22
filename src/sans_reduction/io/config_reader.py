@@ -35,6 +35,10 @@ _CONFIG_FIELDS = frozenset(
     item.name for item in fields(ReductionConfig) if item.init
 )
 _INPUT_FIELDS = (_CONFIG_FIELDS - _DERIVED_CONFIG_FIELDS) | _READER_ONLY_FIELDS
+_Q_RANGE_FIELDS = frozenset({
+    "q_min_inv_angstrom",
+    "q_max_inv_angstrom",
+})
 
 
 def read_config_mapping(path: Union[str, Path]) -> Dict[str, Any]:
@@ -77,6 +81,7 @@ def read_reduction_config(
         config_path: Union[str, Path],
         *,
         scan: Scan,
+        wavelength_angstrom: Real,
         beam_center: Optional[Sequence] = None,
         instrument_config_path: Union[str, Path] = (
             DEFAULT_INSTRUMENT_CONFIG_PATH
@@ -85,9 +90,15 @@ def read_reduction_config(
 ) -> ReductionConfig:
     """Resolve one immutable :class:`ReductionConfig`.
 
-    Values are merged in this order, from lowest to highest priority:
+    Configurable values are merged in this order, from lowest to highest
+    priority:
 
     ``instrument YAML < user YAML < explicit overrides``.
+
+    ``wavelength_angstrom`` is an explicit per-reduction input.
+    ``detector_distance_offset_mm`` is read from the administrator-managed
+    instrument YAML.  The ``auto`` token for either q-range boundary is
+    normalized to the internal automatic-boundary representation.
 
     The sample-to-detector distance is derived from the normalized integer
     motor position as
@@ -122,21 +133,25 @@ def read_reduction_config(
     _validate_input_fields(instrument_values, instrument_config_path)
     _validate_input_fields(user_values, config_path)
     _validate_input_fields(override_values, "explicit overrides")
+    _normalize_q_range_tokens(instrument_values, instrument_config_path)
+    _normalize_q_range_tokens(user_values, config_path)
+    _normalize_q_range_tokens(override_values, "explicit overrides")
+
+    if "detector_distance_offset_mm" not in instrument_values:
+        raise ValueError(
+            "detector_distance_offset_mm is required in the instrument "
+            "configuration to resolve the sample-to-detector distance."
+        )
+    distance_offset = _as_finite_float(
+        "detector_distance_offset_mm",
+        instrument_values.pop("detector_distance_offset_mm"),
+    )
 
     resolved_values: Dict[str, Any] = {}
     resolved_values.update(instrument_values)
     resolved_values.update(user_values)
     resolved_values.update(override_values)
-
-    if "detector_distance_offset_mm" not in resolved_values:
-        raise ValueError(
-            "detector_distance_offset_mm is required to resolve the "
-            "sample-to-detector distance."
-        )
-    distance_offset = _as_finite_float(
-        "detector_distance_offset_mm",
-        resolved_values.pop("detector_distance_offset_mm"),
-    )
+    resolved_values["wavelength_angstrom"] = wavelength_angstrom
 
     if (
         scan.motor_positions is None
@@ -195,6 +210,19 @@ def _validate_input_fields(values: Mapping, source: Any) -> None:
         raise ValueError(
             f"Unknown or derived configuration field(s) in {source}: {names}."
         )
+
+
+def _normalize_q_range_tokens(values: Dict[str, Any], source: Any) -> None:
+    for field_name in _Q_RANGE_FIELDS:
+        if field_name not in values:
+            continue
+        value = values[field_name]
+        if value == "auto":
+            values[field_name] = None
+        elif value is None:
+            raise ValueError(
+                f"{field_name} in {source} must use 'auto' instead of null."
+            )
 
 
 def _as_finite_float(name: str, value: Any) -> float:

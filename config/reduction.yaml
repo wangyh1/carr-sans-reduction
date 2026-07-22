@@ -1,26 +1,16 @@
-# User configuration for one SANS reduction.
+# 单次 SANS 规约的用户配置。
 
-# Common CARR SANS wavelength. Verify it for each experiment before reduction.
-wavelength_angstrom: 6.0
+# 可选的 q 范围手动上下限。auto 表示使用根据 q-map 计算的探测器覆盖范围。
+# 当前版本尚未考虑束流挡板掩膜。
+q_min_inv_angstrom: auto
+q_max_inv_angstrom: auto
 
-# Temporary default for the first radial-averaging workflow. Recalibrate after
-# reinstalling the sample stage and replace this value with the measured one.
-# Definition: actual sample-to-detector distance minus motor_positions[0].
-# motor_positions[0] is the normalized nominal integer position in mm.
-detector_distance_offset_mm: 1000.0
-
-# Optional manual q-range limits. Null means use the detector coverage derived
-# from the q-map. Beamstop masking is not included in the current version.
-q_min_inv_angstrom: null
-q_max_inv_angstrom: null
-
-# Optional reduction choices and their project defaults.
+# 可选的规约设置及其项目默认值。
 q_bin_count: 128
 q_binning: log
 normalization_mode: monitor
 
-# Reserved correction channels. The corresponding algorithms are not yet part
-# of the first reduction pipeline.
+# 预留的校正开关。相应算法尚未纳入当前规约流程。
 subtract_blocked_beam: false
 subtract_dark_current: false
 apply_sensitivity: false
@@ -30,7 +20,7 @@ subtract_empty_cell: false
 apply_thickness: false
 absolute_scale_method: none
 
-# Optional scalar correction parameters. Leave null while disabled.
+# 可选的标量校正参数。未启用相应校正时请保持为 null。
 sample_transmission: null
 empty_cell_transmission: null
 sample_thickness_cm: null

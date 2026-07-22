@@ -75,6 +75,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="User reduction YAML file",
     )
     reduce_parser.add_argument(
+        "--wavelength",
+        type=float,
+        required=True,
+        metavar="ANGSTROM",
+        help="Incident neutron wavelength in angstrom",
+    )
+    reduce_parser.add_argument(
         "--instrument-config",
         type=Path,
         default=None,
@@ -115,9 +122,11 @@ def reduce_command(args: argparse.Namespace) -> None:
         else args.instrument_config
     )
     logger.info(
-        "Reduction started: sample=%s config=%s output_dir=%s",
+        "Reduction started: sample=%s config=%s wavelength_angstrom=%.6g "
+        "output_dir=%s",
         args.input,
         args.config,
+        args.wavelength,
         args.output_dir,
     )
     logger.debug(
@@ -149,6 +158,7 @@ def reduce_command(args: argparse.Namespace) -> None:
     config = read_reduction_config(
         args.config,
         scan=scan,
+        wavelength_angstrom=args.wavelength,
         beam_center=args.beam_center,
         instrument_config_path=instrument_config_path,
     )
@@ -291,7 +301,7 @@ def _build_cli_metadata(
                 else "explicit_cli"
             ),
             "detector_distance_offset_mm": distance_offset,
-            "detector_distance_offset_source": "resolved_configuration",
+            "detector_distance_offset_source": "instrument_configuration",
         },
     }
 

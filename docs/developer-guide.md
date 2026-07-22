@@ -227,7 +227,7 @@ Python 库调用可省略三个源文件路径，此时快照仍保存计算状�
 ## 7. CLI 输出规则
 
 ```powershell
-sans-reduce reduce sample.txt --config reduction.yaml --output-dir output
+sans-reduce reduce sample.txt --config reduction.yaml --wavelength 6.0 --output-dir output
 ```
 
 CLI 从样品 `scan_id` 计算两个路径：

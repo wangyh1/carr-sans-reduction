@@ -29,8 +29,6 @@ def make_reduction_files(tmp_path, *, config_extra=""):
 
     config_path = tmp_path / "reduction.yaml"
     config_lines = [
-        "wavelength_angstrom: 6.0",
-        "detector_distance_offset_mm: 1000.0",
         "q_binning: linear",
         "q_bin_count: 2",
         "normalization_mode: none",
@@ -51,6 +49,17 @@ def test_reduce_parser_requires_user_config(tmp_path):
         parser.parse_args([
             "reduce",
             str(tmp_path / "sample.txt"),
+        ])
+
+
+def test_reduce_parser_requires_explicit_wavelength(tmp_path):
+    parser = build_parser()
+    with pytest.raises(SystemExit):
+        parser.parse_args([
+            "reduce",
+            str(tmp_path / "sample.txt"),
+            "--config",
+            str(tmp_path / "reduction.yaml"),
         ])
 
 
@@ -79,6 +88,8 @@ def test_reduce_command_writes_named_user_curve_snapshot_and_logs(
         str(input_path),
         "--config",
         str(config_path),
+        "--wavelength",
+        "6.0",
         "--output-dir",
         str(output_dir),
     ])
@@ -120,8 +131,12 @@ def test_reduce_command_writes_named_user_curve_snapshot_and_logs(
         assert provenance["geometry"] == {
             "beam_center_source": "detector_geometric_center",
             "detector_distance_offset_mm": 1000.0,
-            "detector_distance_offset_source": "resolved_configuration",
+            "detector_distance_offset_source": "instrument_configuration",
         }
+        resolved_config = read_json_dataset(
+            archive, "configuration/resolved_reduction_config_json"
+        )
+        assert resolved_config["wavelength_angstrom"] == 6.0
         assert provenance["input_files"]["sample_scattering"] == str(
             input_path.resolve()
         )
@@ -140,6 +155,8 @@ def test_reduce_command_records_explicit_beam_center_in_snapshot(tmp_path):
         str(input_path),
         "--config",
         str(config_path),
+        "--wavelength",
+        "6.0",
         "--beam-center",
         "0.25",
         "0.75",
@@ -174,6 +191,8 @@ def test_reduce_command_protects_both_outputs_unless_overwrite_enabled(
         str(input_path),
         "--config",
         str(config_path),
+        "--wavelength",
+        "6.0",
         "--output-dir",
         str(output_dir),
     ]
@@ -206,6 +225,8 @@ def test_preflight_checks_snapshot_before_replacing_user_curve(
         str(input_path),
         "--config",
         str(config_path),
+        "--wavelength",
+        "6.0",
         "--output-dir",
         str(output_dir),
     ])
@@ -226,6 +247,8 @@ def test_reduce_command_reports_expected_failure_without_traceback(
         str(input_path),
         "--config",
         str(tmp_path / "missing.yaml"),
+        "--wavelength",
+        "6.0",
         "--output-dir",
         str(tmp_path / "output"),
     ])
@@ -248,6 +271,8 @@ def test_reduce_command_rejects_unimplemented_correction(tmp_path, capsys):
         str(input_path),
         "--config",
         str(config_path),
+        "--wavelength",
+        "6.0",
         "--output-dir",
         str(output_dir),
     ])
@@ -270,6 +295,8 @@ def test_verbose_file_log_contains_all_library_stage_details(tmp_path):
         str(input_path),
         "--config",
         str(config_path),
+        "--wavelength",
+        "6.0",
         "--output-dir",
         str(tmp_path / "output"),
     ])
@@ -297,6 +324,8 @@ def test_log_file_is_appended_across_reductions(tmp_path):
             str(input_path),
             "--config",
             str(config_path),
+            "--wavelength",
+            "6.0",
             "--output-dir",
             str(tmp_path / output_name),
         ]) == 0
@@ -314,6 +343,8 @@ def test_invalid_log_file_path_returns_failure(tmp_path, capsys):
         str(input_path),
         "--config",
         str(config_path),
+        "--wavelength",
+        "6.0",
     ])
 
     captured = capsys.readouterr()

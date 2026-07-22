@@ -58,7 +58,7 @@ HDF5 开发快照由 `h5py` 写出，已列入项目依赖。
 ## 使用 CLI
 
 ```powershell
-sans-reduce reduce data/sample.txt --config config/reduction.yaml
+sans-reduce reduce data/sample.txt --config config/reduction.yaml --wavelength 6.0
 ```
 
 默认结果为：
@@ -68,7 +68,7 @@ output/sample.dat
 output/snapshots/sample.h5
 ```
 
-文件名由样品散射数据的 `scan_id` 唯一确定。可选参数：
+文件名由样品散射数据的 `scan_id` 唯一确定。`--wavelength ANGSTROM` 是每次规约都必须显式提供的入射中子波长。可选参数：
 
 - `-o, --output-dir DIR`：修改输出根目录；
 - `--instrument-config FILE`：使用指定仪器 YAML；
@@ -82,6 +82,7 @@ output/snapshots/sample.h5
 ```powershell
 sans-reduce -v --log-file logs/reduce.log reduce data/sample.txt `
   --config config/reduction.yaml `
+  --wavelength 6.0 `
   --output-dir output `
   --overwrite
 ```
@@ -122,7 +123,7 @@ Q                   I(Q)                Sigma I(Q)
 
 ## 配置
 
-默认用户配置位于 [`config/reduction.yaml`](config/reduction.yaml)，常用波长为 `6.0 Å`。仪器默认值位于 [`src/sans_reduction/resources/instruments/carr.yaml`](src/sans_reduction/resources/instruments/carr.yaml)。
+默认用户规约位于 [`config/reduction.yaml`](config/reduction.yaml)。波长不保存在 YAML 中，必须通过 CLI 的 `--wavelength` 或 Python API 的 `wavelength_angstrom` 显式提供。管理员维护的仪器与标定参数位于 [`src/sans_reduction/resources/instruments/carr.yaml`](src/sans_reduction/resources/instruments/carr.yaml)。
 
 配置优先级为：
 
@@ -137,7 +138,7 @@ detector_distance_mm
   = scan.motor_positions[0] + detector_distance_offset_mm
 ```
 
-其中偏移量当前默认为 `1000 mm`。束流中心默认使用像素中心坐标系下的探测器几何中心。
+其中偏移量当前为 `1000 mm`，只在仪器 YAML 中由管理员或标定程序维护，不在用户配置中提供。束流中心默认使用像素中心坐标系下的探测器几何中心。
 
 三种归一化模式：
 
@@ -160,6 +161,7 @@ scan = read_ascii_scan("data/sample.txt")
 config = read_reduction_config(
     "config/reduction.yaml",
     scan=scan,
+    wavelength_angstrom=6.0,
 )
 result = reduce_scan(
     ReductionInputs(sample_scattering=scan),
