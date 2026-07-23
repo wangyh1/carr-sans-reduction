@@ -27,6 +27,7 @@
 - 自动 q 覆盖范围及手动 q 边界；
 - 按百万 monitor 计数、按一小时或不归一化；
 - 独立归一化后的空 Cell/背景扣除及方差传播；
+- 基于单个强衍射环的束流中心标定；
 - 无 mask 径向平均；
 - 完整 `ReductionResult` 及双结果输出；
 - `reduce` CLI 与分级日志。
@@ -103,6 +104,28 @@ sans-reduce reduce data/sample.txt `
   --wavelength 6.0
 ```
 
+束流中心标定不需要用户归约 YAML、波长或样探距：
+
+```powershell
+sans-reduce calibrate-beam-center `
+  data/Silver_8mm_500_4500rpm_8h_20260513_172825.txt `
+  --output output/beam_center.yaml
+```
+
+默认使用仪器配置中的像素尺寸，以探测器几何中心为初值，将强环分为
+36 个方位扇区并进行稳健圆拟合。省略 `--output` 时，YAML 报告输出到
+stdout。可选参数：
+
+- `--initial-center X Y`：指定拟合初值；
+- `--ring-radius-range-mm MIN MAX`：限制强环物理半径搜索范围；
+- `--sectors N`：修改方位扇区数；
+- `--instrument-config FILE`：指定像素尺寸来源；
+- `--overwrite`：允许替换已有标定报告。
+
+报告只包含束流中心、统计标准误差和环拟合质量，不计算或修改样探距及其
+偏移量。报告中的 `beam_center.x_pixel` 和 `beam_center.y_pixel` 可用于
+`reduce --beam-center X Y`。
+
 ## 用户曲线 `.dat`
 
 用户文件只包含标题、规约完成时间、物理量、单位以及最终三列曲线：
@@ -154,7 +177,7 @@ detector_distance_mm
   = scan.motor_positions[0] + detector_distance_offset_mm
 ```
 
-其中偏移量当前为 `1000 mm`，只在仪器 YAML 中由管理员或标定程序维护，不在用户配置中提供。束流中心默认使用像素中心坐标系下的探测器几何中心。
+其中偏移量当前为 `1000 mm`，只在仪器 YAML 中由管理员或低频样探距标定程序维护，不在用户配置中提供。束流中心省略时使用像素中心坐标系下的探测器几何中心；日常实验应优先使用 `calibrate-beam-center` 的结果显式覆盖。
 
 三种归一化模式：
 

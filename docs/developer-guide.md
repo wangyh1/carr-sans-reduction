@@ -33,6 +33,8 @@
 src/sans_reduction/
 ├── cli.py
 ├── logging_config.py
+├── calibration/
+│   └── beam_center.py
 ├── models/
 │   ├── scan.py
 │   └── iq_curve.py
@@ -264,17 +266,45 @@ empty Cell counts ─→ independent normalization ─┘
 
 提供 blocked beam scan 或启用对应开关仍会立即失败。
 
-## 9. 测试
+## 9. 束流中心标定
+
+[`calibrate_beam_center()`](../src/sans_reduction/calibration/beam_center.py)
+是独立于归约和样探距偏移量标定的高频流程。它只接收探测器数据、像素尺寸
+及可选拟合初值，不接收波长、硬脂酸银晶面间距、电机位置或样探距。
+
+算法使用单个强衍射环：
+
+1. 在指定或自动物理半径范围内对全探测器径向积分，寻找最显著环峰；
+2. 将环分成默认 36 个方位扇区；
+3. 每个扇区从局部背景上方提取一个加权环中心点；
+4. 使用 `soft_l1` 稳健损失拟合物理坐标下的圆；
+5. 更新中心并重新寻峰，直至中心和半径收敛；
+6. 从扇区圆拟合残差计算中心统计标准误差和 RMSE。
+
+结果模型 `BeamCenterCalibrationResult` 保存中心、强环半径、FWHM、有效
+扇区覆盖率、峰信噪比和收敛状态。CLI：
+
+```powershell
+sans-reduce calibrate-beam-center silver.txt -o beam_center.yaml
+```
+
+YAML Writer 使用临时文件和原子替换，默认保护已有报告。输出中不包含
+`detector_distance_mm` 或 `detector_distance_offset_mm`，从数据契约上避免
+高频束流中心标定意外改变低频机械标定参数。
+
+## 10. 测试
 
 ```powershell
 python -m pytest -q
 ```
 
-测试覆盖：读取器、配置合并、数据模型、归一化、q-map、q 范围、径向平均、pipeline、用户 Writer、HDF5 Writer、CLI 路径命名、双目标覆盖保护和日志。
+测试覆盖：读取器、配置合并、数据模型、归一化、q-map、q 范围、径向平均、pipeline、单环束流中心拟合、YAML/HDF5 Writer、CLI 路径命名、覆盖保护和日志。
 
 关键文件：
 
 - `test/test_pipeline.py`：完整结果及未实现步骤保护；
 - `test/test_iq_writer.py`：三行表头、三列数据和覆盖规则；
 - `test/test_snapshot_writer.py`：HDF5 结构、原文/哈希和全中间量；
-- `test/test_cli.py`：reduce-only 命令、双输出和日志。
+- `test/test_beam_center_calibration.py`：合成环和实际 Silver 数据标定；
+- `test/test_calibration_writer.py`：标定 YAML 格式和覆盖保护；
+- `test/test_cli.py`：规约、束流中心标定、输出和日志。

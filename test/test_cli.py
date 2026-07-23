@@ -5,6 +5,7 @@ import json
 import h5py
 import numpy as np
 import pytest
+import yaml
 
 from sans_reduction.cli import build_parser, main
 
@@ -39,6 +40,47 @@ def make_reduction_files(tmp_path, *, config_extra=""):
     return input_path, config_path
 
 
+def make_beam_center_calibration_files(tmp_path):
+    detector_shape = (96, 96)
+    expected_center = (44.2, 50.6)
+    y_pixel, x_pixel = np.indices(detector_shape)
+    radius_mm = np.hypot(
+        (x_pixel - expected_center[0]) * 5.0,
+        (y_pixel - expected_center[1]) * 5.0,
+    )
+    expected_counts = (
+        60.0
+        + 220.0
+        * np.exp(-0.5 * ((radius_mm - 105.0) / 9.0) ** 2)
+    )
+    detector_data = np.random.default_rng(19).poisson(expected_counts)
+    detector_data[radius_mm < 35.0] = 2
+
+    input_path = tmp_path / "silver.txt"
+    matrix_lines = [
+        ",".join(str(value) for value in row)
+        for row in detector_data
+    ]
+    input_path.write_text(
+        "\n".join([
+            "# motor positions = 500,0",
+            "# count time = 3600",
+            "# monitor counts = 1000000",
+            "################",
+            *matrix_lines,
+        ]),
+        encoding="utf-8",
+    )
+    instrument_path = tmp_path / "instrument.yaml"
+    instrument_path.write_text(
+        "pixel_size_x_mm: 5.0\n"
+        "pixel_size_y_mm: 5.0\n"
+        "detector_distance_offset_mm: 1000.0\n",
+        encoding="utf-8",
+    )
+    return input_path, instrument_path, expected_center
+
+
 def read_json_dataset(archive, path):
     return json.loads(archive[path].asstr()[()])
 
@@ -61,6 +103,18 @@ def test_reduce_parser_requires_explicit_wavelength(tmp_path):
             "--config",
             str(tmp_path / "reduction.yaml"),
         ])
+
+
+def test_beam_center_parser_does_not_require_reduction_inputs(tmp_path):
+    parser = build_parser()
+
+    args = parser.parse_args([
+        "calibrate-beam-center",
+        str(tmp_path / "silver.txt"),
+    ])
+
+    assert args.command == "calibrate-beam-center"
+    assert args.initial_center is None
 
 
 def test_convert_command_has_been_removed(tmp_path):
@@ -378,6 +432,58 @@ def test_reduce_command_rejects_empty_cell_when_disabled(tmp_path, capsys):
 
     assert exit_code == 1
     assert "subtract_empty_cell is disabled" in capsys.readouterr().err
+
+
+def test_beam_center_command_prints_yaml_without_distance_result(
+        tmp_path, capsys
+):
+    input_path, instrument_path, expected_center = (
+        make_beam_center_calibration_files(tmp_path)
+    )
+
+    exit_code = main([
+        "calibrate-beam-center",
+        str(input_path),
+        "--instrument-config",
+        str(instrument_path),
+    ])
+
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    report = yaml.safe_load(captured.out)
+    assert report["beam_center"]["x_pixel"] == pytest.approx(
+        expected_center[0],
+        abs=0.15,
+    )
+    assert report["beam_center"]["y_pixel"] == pytest.approx(
+        expected_center[1],
+        abs=0.15,
+    )
+    assert "detector_distance_mm" not in report
+    assert "Beam-centre calibration completed" in captured.err
+
+
+def test_beam_center_command_writes_yaml_report(tmp_path):
+    input_path, instrument_path, _ = (
+        make_beam_center_calibration_files(tmp_path)
+    )
+    output_path = tmp_path / "calibration" / "beam_center.yaml"
+
+    exit_code = main([
+        "calibrate-beam-center",
+        str(input_path),
+        "--instrument-config",
+        str(instrument_path),
+        "--output",
+        str(output_path),
+    ])
+
+    assert exit_code == 0
+    report = yaml.safe_load(output_path.read_text(encoding="utf-8"))
+    assert report["format"] == "carr-sans-beam-center-calibration"
+    assert report["ring_fit"]["method"] == (
+        "single_ring_sector_circle_fit"
+    )
 
 
 def test_verbose_file_log_contains_all_library_stage_details(tmp_path):

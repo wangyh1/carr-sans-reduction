@@ -6,10 +6,17 @@ from pathlib import Path
 import sys
 from typing import Optional, Sequence
 
+from sans_reduction.calibration import (
+    DEFAULT_BEAM_CENTER_SECTOR_COUNT,
+    calibrate_beam_center,
+)
 from sans_reduction.io import (
     DEFAULT_INSTRUMENT_CONFIG_PATH,
+    format_beam_center_calibration,
     read_ascii_scan,
+    read_config_mapping,
     read_reduction_config,
+    write_beam_center_calibration,
     write_iq_curve,
     write_reduction_snapshot,
 )
@@ -118,6 +125,59 @@ def build_parser() -> argparse.ArgumentParser:
         "--overwrite",
         action="store_true",
         help="Replace both existing outputs for this scan",
+    )
+
+    center_parser = subparsers.add_parser(
+        "calibrate-beam-center",
+        help="Fit the beam centre from one strong diffraction ring",
+    )
+    center_parser.add_argument(
+        "input",
+        type=Path,
+        help="Silver-stearate ASCII scattering data file",
+    )
+    center_parser.add_argument(
+        "--instrument-config",
+        type=Path,
+        default=None,
+        help="Instrument YAML file; defaults to the packaged CARR config",
+    )
+    center_parser.add_argument(
+        "--initial-center",
+        type=float,
+        nargs=2,
+        metavar=("X_PIXEL", "Y_PIXEL"),
+        default=None,
+        help="Initial centre; defaults to the detector geometric centre",
+    )
+    center_parser.add_argument(
+        "--ring-radius-range-mm",
+        type=float,
+        nargs=2,
+        metavar=("MIN_MM", "MAX_MM"),
+        default=None,
+        help="Optional physical-radius search range for the strong ring",
+    )
+    center_parser.add_argument(
+        "--sectors",
+        type=int,
+        default=DEFAULT_BEAM_CENTER_SECTOR_COUNT,
+        help=(
+            "Azimuthal sector count "
+            f"(default: {DEFAULT_BEAM_CENTER_SECTOR_COUNT})"
+        ),
+    )
+    center_parser.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        default=None,
+        help="Write a YAML report instead of printing it to stdout",
+    )
+    center_parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Replace an existing calibration YAML report",
     )
     return parser
 
@@ -243,6 +303,70 @@ def reduce_command(args: argparse.Namespace) -> None:
     logger.info("User I(q) curve written: output=%s", user_output)
 
 
+def calibrate_beam_center_command(args: argparse.Namespace) -> None:
+    """Calibrate a beam centre without changing distance configuration."""
+
+    instrument_config_path = (
+        DEFAULT_INSTRUMENT_CONFIG_PATH
+        if args.instrument_config is None
+        else args.instrument_config
+    )
+    logger.info(
+        "Beam-centre calibration started: input=%s instrument=%s",
+        args.input,
+        instrument_config_path,
+    )
+    scan = read_ascii_scan(args.input)
+    instrument_values = read_config_mapping(instrument_config_path)
+    missing_pixel_fields = [
+        name
+        for name in ("pixel_size_x_mm", "pixel_size_y_mm")
+        if name not in instrument_values
+    ]
+    if missing_pixel_fields:
+        names = ", ".join(missing_pixel_fields)
+        raise ValueError(
+            f"Instrument configuration is missing: {names}."
+        )
+
+    result = calibrate_beam_center(
+        scan,
+        pixel_size_x_mm=instrument_values["pixel_size_x_mm"],
+        pixel_size_y_mm=instrument_values["pixel_size_y_mm"],
+        initial_center=args.initial_center,
+        sector_count=args.sectors,
+        ring_radius_range_mm=args.ring_radius_range_mm,
+    )
+    logger.info(
+        "Beam-centre calibration completed: scan_id=%s "
+        "center=(%.6f, %.6f) ring_radius_mm=%.6f "
+        "fit_rmse_mm=%.6f sectors=%d/%d converged=%s",
+        result.source_scan_id,
+        result.beam_center_x_pixel,
+        result.beam_center_y_pixel,
+        result.ring_radius_mm,
+        result.fit_rmse_mm,
+        result.valid_sector_count,
+        result.sector_count,
+        result.converged,
+    )
+    if args.output is None:
+        print(
+            format_beam_center_calibration(result),
+            end="",
+        )
+    else:
+        write_beam_center_calibration(
+            result,
+            args.output,
+            overwrite=args.overwrite,
+        )
+        logger.info(
+            "Beam-centre calibration report written: output=%s",
+            args.output,
+        )
+
+
 def _resolve_output_paths(
         output_dir: Path,
         scan_id: str,
@@ -364,7 +488,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     logger.debug("CLI command selected: %s", args.command)
     try:
-        reduce_command(args)
+        if args.command == "reduce":
+            reduce_command(args)
+        elif args.command == "calibrate-beam-center":
+            calibrate_beam_center_command(args)
+        else:
+            raise ValueError(f"Unknown command: {args.command}")
     except _EXPECTED_COMMAND_ERRORS as error:
         logger.error("Command '%s' failed: %s", args.command, error)
         logger.debug("Command failure details", exc_info=True)
