@@ -1,6 +1,10 @@
 """Core configuration and algorithms for SANS reduction."""
 
 from .config import ReductionConfig
+from .reference_subtraction import (
+    EmptyCellSubtractionResult,
+    subtract_empty_cell,
+)
 from .normalization import (
     MONITOR_REFERENCE_COUNTS,
     TIME_REFERENCE_SECONDS,
@@ -15,6 +19,7 @@ from .result import ReductionInputs, ReductionResult, ScanSnapshot
 
 __all__ = [
     "MONITOR_REFERENCE_COUNTS",
+    "EmptyCellSubtractionResult",
     "NormalizationResult",
     "ReductionConfig",
     "ReductionInputs",
@@ -29,4 +34,5 @@ __all__ = [
     "radial_average",
     "reduce_scan",
     "resolve_q_range",
+    "subtract_empty_cell",
 ]

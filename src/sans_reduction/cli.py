@@ -68,6 +68,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Sample-scattering ASCII raw data file",
     )
     reduce_parser.add_argument(
+        "--empty-cell",
+        type=Path,
+        default=None,
+        help=(
+            "Empty-cell/background ASCII raw data file; requires "
+            "subtract_empty_cell: true in the reduction config"
+        ),
+    )
+    reduce_parser.add_argument(
         "-c",
         "--config",
         type=Path,
@@ -131,9 +140,10 @@ def reduce_command(args: argparse.Namespace) -> None:
     )
     logger.debug(
         "Reduction options: instrument_config=%s beam_center=%s "
-        "overwrite=%s",
+        "empty_cell=%s overwrite=%s",
         instrument_config_path,
         args.beam_center,
+        args.empty_cell,
         args.overwrite,
     )
 
@@ -146,6 +156,20 @@ def reduce_command(args: argparse.Namespace) -> None:
         scan.count_time,
         scan.monitor_counts,
     )
+    empty_cell_scan = (
+        None
+        if args.empty_cell is None
+        else read_ascii_scan(args.empty_cell)
+    )
+    if empty_cell_scan is not None:
+        logger.info(
+            "Empty-cell scattering loaded: id=%s detector_shape=%s "
+            "count_time_s=%s monitor_counts=%s",
+            empty_cell_scan.scan_id,
+            empty_cell_scan.detector_shape,
+            empty_cell_scan.count_time,
+            empty_cell_scan.monitor_counts,
+        )
     user_output, snapshot_output = _resolve_output_paths(
         args.output_dir, scan.scan_id
     )
@@ -174,7 +198,10 @@ def reduce_command(args: argparse.Namespace) -> None:
     )
 
     result = reduce_scan(
-        ReductionInputs(sample_scattering=scan),
+        ReductionInputs(
+            sample_scattering=scan,
+            empty_cell_scattering=empty_cell_scan,
+        ),
         config,
         metadata=_build_cli_metadata(
             args=args,
@@ -201,6 +228,7 @@ def reduce_command(args: argparse.Namespace) -> None:
         result,
         snapshot_output,
         raw_input_path=args.input,
+        empty_cell_input_path=args.empty_cell,
         user_config_path=args.config,
         instrument_config_path=instrument_config_path,
         command_line=args.command_line,
@@ -280,7 +308,11 @@ def _build_cli_metadata(
     return {
         "input_files": {
             "sample_scattering": str(args.input.resolve()),
-            "empty_cell_scattering": None,
+            "empty_cell_scattering": (
+                None
+                if args.empty_cell is None
+                else str(args.empty_cell.resolve())
+            ),
             "blocked_beam": None,
             "user_config": str(args.config.resolve()),
             "instrument_config": str(instrument_config_path.resolve()),
@@ -291,7 +323,11 @@ def _build_cli_metadata(
         },
         "reference_subtraction": {
             "empty_cell_is_background": True,
-            "empty_cell_status": "not_implemented",
+            "empty_cell_status": (
+                "requested"
+                if args.empty_cell is not None
+                else "not_requested"
+            ),
             "blocked_beam_status": "not_implemented",
         },
         "geometry": {

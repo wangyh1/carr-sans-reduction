@@ -10,13 +10,13 @@ q_bin_count: 128
 q_binning: log
 normalization_mode: monitor
 
-# 预留的校正开关。相应算法尚未纳入当前规约流程。
+# 空 Cell 扣除已实现；其余校正开关仍为预留接口。
+subtract_empty_cell: true
 subtract_blocked_beam: false
 subtract_dark_current: false
 apply_sensitivity: false
 apply_solid_angle: false
 apply_transmission: false
-subtract_empty_cell: false
 apply_thickness: false
 absolute_scale_method: none
 

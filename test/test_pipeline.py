@@ -43,9 +43,18 @@ def make_config(**overrides):
     return ReductionConfig(**values)
 
 
-def run_reduction(scan=None, config=None, *, metadata=None):
+def run_reduction(
+        scan=None,
+        config=None,
+        *,
+        empty_cell=None,
+        metadata=None,
+):
     return reduce_scan(
-        ReductionInputs(sample_scattering=scan or make_scan()),
+        ReductionInputs(
+            sample_scattering=scan or make_scan(),
+            empty_cell_scattering=empty_cell,
+        ),
         config or make_config(),
         metadata=metadata,
     )
@@ -71,6 +80,8 @@ def test_reduce_scan_returns_complete_result_and_curve():
     assert np.sum(curve.n_pixels) == 16
     np.testing.assert_array_equal(result.raw_counts, 10.0)
     np.testing.assert_array_equal(result.raw_variance, 10.0)
+    np.testing.assert_array_equal(result.reduced_intensity, 10.0)
+    np.testing.assert_array_equal(result.reduced_variance, 10.0)
     assert result.raw_counts.flags.writeable is False
     assert result.q_map.flags.writeable is False
 
@@ -167,20 +178,170 @@ def test_pipeline_detaches_result_from_mutable_input_scan():
     assert result.sample_scan.parameters["sample"] == "A"
 
 
+def test_pipeline_rejects_blocked_beam_until_implemented():
+    inputs = ReductionInputs(
+        sample_scattering=make_scan(),
+        blocked_beam=make_scan(scan_id="blocked"),
+    )
+
+    with pytest.raises(NotImplementedError, match="blocked_beam"):
+        reduce_scan(inputs, make_config())
+
+
+def test_pipeline_requires_enabled_empty_cell_input():
+    with pytest.raises(ValueError, match="empty_cell_scattering is required"):
+        run_reduction(config=make_config(subtract_empty_cell=True))
+
+
+def test_pipeline_rejects_disabled_empty_cell_input():
+    with pytest.raises(ValueError, match="subtract_empty_cell is disabled"):
+        run_reduction(empty_cell=make_scan(scan_id="empty"))
+
+
+def test_pipeline_subtracts_empty_cell_and_adds_poisson_variances():
+    empty_cell = make_scan(
+        scan_id="empty",
+        detector_data=np.full((4, 4), 3, dtype=np.int64),
+    )
+
+    result = run_reduction(
+        empty_cell=empty_cell,
+        config=make_config(subtract_empty_cell=True),
+    )
+
+    assert result.empty_cell_scan.scan_id == "empty"
+    assert result.empty_cell_normalization is not None
+    np.testing.assert_allclose(result.reduced_intensity, 7.0)
+    np.testing.assert_allclose(result.reduced_variance, 13.0)
+    np.testing.assert_allclose(result.iq_curve.intensity, 7.0)
+    np.testing.assert_allclose(
+        result.iq_curve.uncertainty,
+        np.sqrt(13.0 / result.iq_curve.n_pixels),
+    )
+    assert (
+        result.provenance["reference_subtraction"]["empty_cell_status"]
+        == "applied"
+    )
+    assert (
+        result.provenance["reference_subtraction"]["empty_cell_scan_id"]
+        == "empty"
+    )
+    assert result.provenance["reduction_pipeline"][
+        "corrections_applied"
+    ] is True
+
+
+def test_empty_cell_monitor_uncertainties_are_propagated_independently():
+    sample = make_scan(
+        detector_data=np.full((4, 4), 10, dtype=np.int64),
+        monitor_counts=500_000,
+    )
+    empty_cell = make_scan(
+        scan_id="empty",
+        detector_data=np.full((4, 4), 4, dtype=np.int64),
+        monitor_counts=250_000,
+    )
+
+    result = run_reduction(
+        scan=sample,
+        empty_cell=empty_cell,
+        config=make_config(
+            normalization_mode="monitor",
+            subtract_empty_cell=True,
+        ),
+    )
+    curve = result.iq_curve
+
+    expected_intensity = 10.0 * 2.0 - 4.0 * 4.0
+    expected_statistical_variance = (
+        10.0 * 2.0 ** 2 + 4.0 * 4.0 ** 2
+    ) / curve.n_pixels
+    expected_scale_variance = (
+        (20.0 / np.sqrt(500_000)) ** 2
+        + (16.0 / np.sqrt(250_000)) ** 2
+    )
+    np.testing.assert_allclose(curve.intensity, expected_intensity)
+    np.testing.assert_allclose(
+        curve.uncertainty,
+        np.sqrt(
+            expected_statistical_variance
+            + expected_scale_variance
+        ),
+    )
+    components = curve.metadata["radial_average"][
+        "scale_uncertainty_components"
+    ]
+    assert set(components) == {
+        "sample_scattering",
+        "empty_cell_scattering",
+    }
+
+
+def test_empty_cell_scans_use_their_own_count_times():
+    sample = make_scan(
+        detector_data=np.full((4, 4), 10, dtype=np.int64),
+        count_time=1_800,
+    )
+    empty_cell = make_scan(
+        scan_id="empty",
+        detector_data=np.full((4, 4), 3, dtype=np.int64),
+        count_time=900,
+    )
+
+    result = run_reduction(
+        scan=sample,
+        empty_cell=empty_cell,
+        config=make_config(
+            normalization_mode="time",
+            subtract_empty_cell=True,
+        ),
+    )
+
+    np.testing.assert_allclose(result.reduced_intensity, 8.0)
+    np.testing.assert_allclose(result.reduced_variance, 88.0)
+    np.testing.assert_allclose(result.iq_curve.intensity, 8.0)
+    np.testing.assert_allclose(
+        result.iq_curve.uncertainty,
+        np.sqrt(88.0 / result.iq_curve.n_pixels),
+    )
+
+
+def test_pipeline_requires_matching_empty_cell_detector_shape():
+    empty_cell = make_scan(
+        scan_id="empty",
+        detector_data=np.ones((2, 2), dtype=np.int64),
+    )
+
+    with pytest.raises(ValueError, match="detector shapes must match"):
+        run_reduction(
+            empty_cell=empty_cell,
+            config=make_config(subtract_empty_cell=True),
+        )
+
+
 @pytest.mark.parametrize(
-    ("input_name", "message"),
+    ("detector_data", "error_type", "message"),
     [
-        ("empty_cell_scattering", "empty_cell_scattering"),
-        ("blocked_beam", "blocked_beam"),
+        (np.array([[1.0, -1.0]]), ValueError, "non-negative"),
+        (np.array([[1.0, np.nan]]), ValueError, "finite"),
+        (np.array([[1.0 + 2.0j]]), TypeError, "real numeric"),
     ],
 )
-def test_pipeline_rejects_reserved_reference_inputs_until_implemented(
-        input_name, message
+def test_pipeline_rejects_invalid_empty_cell_counts(
+        detector_data, error_type, message
 ):
-    values = {"sample_scattering": make_scan()}
-    values[input_name] = make_scan(scan_id="reference")
-    with pytest.raises(NotImplementedError, match=message):
-        reduce_scan(ReductionInputs(**values), make_config())
+    sample = make_scan(detector_data=np.ones(detector_data.shape))
+    empty_cell = make_scan(
+        scan_id="empty",
+        detector_data=detector_data,
+    )
+
+    with pytest.raises(error_type, match=message):
+        run_reduction(
+            scan=sample,
+            empty_cell=empty_cell,
+            config=make_config(subtract_empty_cell=True),
+        )
 
 
 def test_reduction_inputs_requires_sample_scan():
@@ -197,7 +358,6 @@ def test_reduction_inputs_requires_sample_scan():
         ({"apply_solid_angle": True}, "apply_solid_angle"),
         ({"apply_transmission": True, "sample_transmission": 0.9},
          "apply_transmission"),
-        ({"subtract_empty_cell": True}, "subtract_empty_cell"),
         ({"apply_thickness": True, "sample_thickness_cm": 0.1},
          "apply_thickness"),
         ({"absolute_scale_method": "factor", "absolute_scale_factor": 2.0},

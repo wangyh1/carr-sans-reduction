@@ -7,9 +7,9 @@
 当前 pipeline 只完成：
 
 ```text
-样品原始计数
-→ 泊松方差初始化
-→ monitor/time/none 归一化
+样品原始计数 ─→ 泊松方差 ─→ 独立归一化 ─┐
+                                             ├→ 可选空 Cell 扣除
+空 Cell 计数 ─→ 泊松方差 ─→ 独立归一化 ─┘
 → q-map
 → q 范围和 bin edges
 → 无权径向平均
@@ -21,11 +21,11 @@
 - mask；
 - dark current、探测器灵敏度和立体角校正；
 - 透射率、厚度校正；
-- 空 Cell（背景）和 blocked beam 扣除；
+- blocked beam 扣除；
 - 绝对强度标定；
 - q 分辨率及 `Sigma Q`。
 
-配置中启用未实现步骤，或向 pipeline 传入尚不能处理的参考测量，都会抛出 `NotImplementedError`。
+配置中启用未实现步骤，或向 pipeline 传入 blocked beam 测量，都会抛出 `NotImplementedError`。
 
 ## 2. 模块结构
 
@@ -47,6 +47,7 @@ src/sans_reduction/
 │   ├── q_mapping.py
 │   ├── q_range.py
 │   ├── radial_average.py
+│   ├── reference_subtraction.py
 │   ├── result.py
 │   └── pipeline.py
 └── resources/instruments/carr.yaml
@@ -81,7 +82,7 @@ ReductionInputs(
 )
 ```
 
-`empty_cell_scattering` 就是背景，不再定义额外 background 字段。参考信号接口已固定，但扣除算法未实现。
+`empty_cell_scattering` 就是背景，不再定义额外 background 字段。启用 `subtract_empty_cell` 时必须提供该输入；未启用时提供输入也会失败，避免静默忽略。
 
 ### 3.3 `ReductionResult`
 
@@ -90,7 +91,8 @@ pipeline 返回一个不可变的 [`ReductionResult`](../src/sans_reduction/redu
 - 三类输入的只读 `ScanSnapshot`；
 - 完整 `ReductionConfig`；
 - `raw_counts` 和泊松 `raw_variance`；
-- `NormalizationResult`；
+- 样品及可选空 Cell 的 `NormalizationResult`；
+- 最终 `reduced_intensity` 和 `reduced_variance`；
 - `q_map`、`ResolvedQRange` 和 `q_bin_edges`；
 - 最终 `IqCurve`；
 - 标题和唯一一次生成的带时区完成时间；
@@ -113,14 +115,15 @@ result = reduce_scan(
 执行顺序：
 
 1. 校验 `ReductionInputs`、`Scan`、`ReductionConfig` 和 metadata；
-2. 拒绝尚未实现的参考输入和校正开关；
+2. 校验空 Cell 开关与输入的对应关系，并拒绝尚未实现的参考输入和校正开关；
 3. 将有限、非负探测器数据复制为 `float64 raw_counts`；
 4. 令 `raw_variance = raw_counts`，采用独立泊松像素方差；
-5. 调用 `normalize_detector_data()`；
-6. 调用 `calculate_q_map()`；
-7. 调用 `resolve_q_range()` 和 `create_q_bin_edges()`；
-8. 调用 `radial_average()`；
-9. 生成一次北京时间完成时间并构建 `ReductionResult`。
+5. 分别对样品和可选空 Cell 调用 `normalize_detector_data()`；
+6. 启用时调用 `subtract_empty_cell()`，强度相减、独立像素方差相加；
+7. 调用 `calculate_q_map()`；
+8. 调用 `resolve_q_range()` 和 `create_q_bin_edges()`；
+9. 调用 `radial_average()`，分别传播样品和空 Cell 的 monitor 相关尺度误差；
+10. 生成一次北京时间完成时间并构建 `ReductionResult`。
 
 ### 4.1 归一化
 
@@ -241,24 +244,25 @@ output/snapshots/<id>.h5
 
 规约成功后先写详细快照，再写体积小且结构简单的用户曲线。两个 Writer 都先完成临时文件，再原子替换最终路径。
 
-## 8. 参考信号扩展点
+## 8. 空 Cell 扣除与参考信号扩展点
 
-未来科学顺序至少需要加入：
+当前空 Cell 扣除顺序为：
 
 ```text
-sample signal
-  - blocked beam contribution
-  - empty Cell/background contribution
+sample raw counts ─→ independent normalization ─┐
+                                                ├→ sample - empty Cell
+empty Cell counts ─→ independent normalization ─┘
 ```
 
-实际公式还需要同时定义 monitor/time 归一化、透射率、厚度、误差传播和各参考测量的匹配规则。在这些规则实现并验证以前：
+样品与空 Cell 使用各自的 monitor counts 或计数时间。逐像素强度相减，两个独立泊松方差相加；monitor 分母引入的相关尺度误差在径向平均时分别传播。透射率和厚度校正尚未混入此步骤。
 
-- CLI 不暴露 `--empty-cell` 或 `--blocked-beam`；
-- `ReductionInputs` 保留字段；
-- HDF5 保留组和 `subtraction_status=not_implemented`；
-- 传入参考 scan 或启用配置开关会立即失败。
+- CLI 使用 `--empty-cell FILE` 提供背景文件；
+- `subtract_empty_cell: true` 与 `empty_cell_scattering` 必须同时存在；
+- 样品和空 Cell 探测器矩阵形状必须一致；
+- HDF5 保存空 Cell 原始数据、归一化结果、最终扣除矩阵和 `subtraction_status=applied`；
+- blocked beam 仍保留组和 `subtraction_status=not_implemented`。
 
-这保证接口可演进，同时不会输出看似成功但没有完成扣除的结果。
+提供 blocked beam scan 或启用对应开关仍会立即失败。
 
 ## 9. 测试
 

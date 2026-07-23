@@ -260,7 +260,9 @@ def test_reduce_command_reports_expected_failure_without_traceback(
     assert "Traceback" not in captured.err
 
 
-def test_reduce_command_rejects_unimplemented_correction(tmp_path, capsys):
+def test_reduce_command_requires_empty_cell_file_when_enabled(
+        tmp_path, capsys
+):
     input_path, config_path = make_reduction_files(
         tmp_path,
         config_extra="subtract_empty_cell: true",
@@ -279,9 +281,103 @@ def test_reduce_command_rejects_unimplemented_correction(tmp_path, capsys):
 
     captured = capsys.readouterr()
     assert exit_code == 1
-    assert "subtract_empty_cell" in captured.err
+    assert "empty_cell_scattering is required" in captured.err
     assert not (output_dir / "sample.dat").exists()
     assert not (output_dir / "snapshots" / "sample.h5").exists()
+
+
+def test_reduce_command_subtracts_empty_cell_and_archives_input(tmp_path):
+    input_path, config_path = make_reduction_files(
+        tmp_path,
+        config_extra="subtract_empty_cell: true",
+    )
+    empty_cell_path = tmp_path / "empty_cell.txt"
+    empty_cell_path.write_text(
+        "\n".join([
+            "# motor positions = 500,0",
+            "# count time = 900",
+            "# monitor counts = 250000",
+            "################",
+            "3,3,3,3",
+            "3,3,3,3",
+            "3,3,3,3",
+            "3,3,3,3",
+        ]),
+        encoding="utf-8",
+    )
+    output_dir = tmp_path / "output"
+
+    exit_code = main([
+        "reduce",
+        str(input_path),
+        "--empty-cell",
+        str(empty_cell_path),
+        "--config",
+        str(config_path),
+        "--wavelength",
+        "6.0",
+        "--output-dir",
+        str(output_dir),
+    ])
+
+    assert exit_code == 0
+    values = np.loadtxt(
+        output_dir / "sample.dat",
+        delimiter="\t",
+        skiprows=3,
+        encoding="utf-8",
+    )
+    np.testing.assert_allclose(values[:, 1], 7.0)
+
+    with h5py.File(
+        output_dir / "snapshots" / "sample.h5",
+        "r",
+    ) as archive:
+        provenance = read_json_dataset(
+            archive,
+            "provenance/reduction_provenance_json",
+        )
+        assert provenance["input_files"][
+            "empty_cell_scattering"
+        ] == str(empty_cell_path.resolve())
+        assert provenance["reference_subtraction"][
+            "empty_cell_status"
+        ] == "applied"
+        assert archive["inputs/empty_cell_scattering"].attrs[
+            "subtraction_status"
+        ] == "applied"
+        assert archive[
+            "inputs/source_documents/empty_cell_scan/text"
+        ].asstr()[()] == empty_cell_path.read_bytes().decode("utf-8")
+
+
+def test_reduce_command_rejects_empty_cell_when_disabled(tmp_path, capsys):
+    input_path, config_path = make_reduction_files(tmp_path)
+    empty_cell_path = tmp_path / "empty_cell.txt"
+    empty_cell_path.write_text(
+        "# motor positions = 500,0\n"
+        "# count time = 1\n"
+        "# monitor counts = 1\n"
+        "################\n"
+        "1,1,1,1\n1,1,1,1\n1,1,1,1\n1,1,1,1\n",
+        encoding="utf-8",
+    )
+
+    exit_code = main([
+        "reduce",
+        str(input_path),
+        "--empty-cell",
+        str(empty_cell_path),
+        "--config",
+        str(config_path),
+        "--wavelength",
+        "6.0",
+        "--output-dir",
+        str(tmp_path / "output"),
+    ])
+
+    assert exit_code == 1
+    assert "subtract_empty_cell is disabled" in capsys.readouterr().err
 
 
 def test_verbose_file_log_contains_all_library_stage_details(tmp_path):

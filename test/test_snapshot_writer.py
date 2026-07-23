@@ -20,7 +20,7 @@ from sans_reduction.reduction import (
 )
 
 
-def make_result():
+def make_result(*, with_empty_cell=False):
     scan = Scan(
         scan_id="sample_001",
         source_file="sample_001.txt",
@@ -43,9 +43,20 @@ def make_result():
         q_bin_count=2,
         q_binning="linear",
         normalization_mode="monitor",
+        subtract_empty_cell=with_empty_cell,
     )
+    empty_cell = None
+    if with_empty_cell:
+        empty_cell = Scan(
+            scan_id="empty_001",
+            source_file="empty_001.txt",
+            motor_positions=(500, 0),
+            count_time=900,
+            monitor_counts=250_000,
+            detector_data=np.full((4, 4), 2, dtype=np.int64),
+        )
     return reduce_scan(
-        ReductionInputs(scan),
+        ReductionInputs(scan, empty_cell_scattering=empty_cell),
         config,
         metadata={"operator": "tester"},
     )
@@ -112,7 +123,7 @@ def test_snapshot_contains_inputs_config_intermediates_result_and_provenance(
         ]
         assert archive["inputs/empty_cell_scattering"].attrs[
             "subtraction_status"
-        ] == "not_implemented"
+        ] == "not_requested"
         assert archive["inputs/blocked_beam"].attrs[
             "subtraction_status"
         ] == "not_implemented"
@@ -151,6 +162,14 @@ def test_snapshot_contains_inputs_config_intermediates_result_and_provenance(
             result.normalization.variance,
         )
         np.testing.assert_allclose(
+            archive["intermediate/reduced_intensity"][:],
+            result.reduced_intensity,
+        )
+        np.testing.assert_allclose(
+            archive["intermediate/reduced_variance"][:],
+            result.reduced_variance,
+        )
+        np.testing.assert_allclose(
             archive["intermediate/q_map"][:], result.q_map
         )
         np.testing.assert_allclose(
@@ -175,6 +194,60 @@ def test_snapshot_contains_inputs_config_intermediates_result_and_provenance(
         assert read_json_dataset(
             archive, "provenance/command_line_json"
         )[:2] == ["sans-reduce", "reduce"]
+
+
+def test_snapshot_archives_applied_empty_cell_subtraction(tmp_path):
+    result = make_result(with_empty_cell=True)
+    raw_path, user_path, instrument_path = make_source_files(tmp_path)
+    empty_cell_path = tmp_path / "empty_001.txt"
+    empty_cell_path.write_text(
+        "# monitor counts = 250000\n2,2\n2,2\n",
+        encoding="utf-8",
+    )
+    output_path = tmp_path / "sample_with_empty.h5"
+
+    write_reduction_snapshot(
+        result,
+        output_path,
+        raw_input_path=raw_path,
+        empty_cell_input_path=empty_cell_path,
+        user_config_path=user_path,
+        instrument_config_path=instrument_path,
+    )
+
+    with h5py.File(output_path, "r") as archive:
+        empty_group = archive["inputs/empty_cell_scattering"]
+        assert empty_group.attrs["provided"]
+        assert empty_group.attrs["subtraction_status"] == "applied"
+        assert empty_group.attrs["role"] == (
+            "background_empty_cell_scattering"
+        )
+        np.testing.assert_array_equal(
+            empty_group["detector_data"][:],
+            result.empty_cell_scan.detector_data,
+        )
+        assert archive[
+            "inputs/source_documents/empty_cell_scan/text"
+        ].asstr()[()] == empty_cell_path.read_bytes().decode("utf-8")
+        np.testing.assert_allclose(
+            archive["intermediate/empty_cell_normalized_intensity"][:],
+            result.empty_cell_normalization.intensity,
+        )
+        np.testing.assert_allclose(
+            archive["intermediate/empty_cell_normalized_variance"][:],
+            result.empty_cell_normalization.variance,
+        )
+        np.testing.assert_allclose(
+            archive["intermediate/reduced_intensity"][:],
+            result.reduced_intensity,
+        )
+        provenance = read_json_dataset(
+            archive,
+            "provenance/reduction_provenance_json",
+        )
+        assert provenance["reference_subtraction"][
+            "empty_cell_status"
+        ] == "applied"
 
 
 def test_snapshot_allows_omitted_source_documents_for_library_use(tmp_path):

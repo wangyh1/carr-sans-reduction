@@ -2,16 +2,15 @@
 
 将 CARR 堆 SANS 谱仪产生的 ASCII 原始探测器数据规约为一维 `I(q)` 曲线，并同时保存可追溯的开发快照。
 
-当前版本已经走通无 mask、无科学校正、无绝对强度标定的简化流程。结果适合开发验证，尚不能直接作为正式实验结论或发表数据。
+当前版本已经走通空 Cell 扣除、无 mask、无其他科学校正、无绝对强度标定的简化流程。结果适合开发验证，尚不能直接作为正式实验结论或发表数据。
 
 ## 当前流程
 
 ```text
-样品散射 ASCII
-  → Scan
+样品散射 ASCII ─→ 原始计数及泊松方差 ─→ 独立归一化 ─┐
+                                                        ├→ 可选空 Cell 扣除
+空 Cell ASCII ───→ 原始计数及泊松方差 ─→ 独立归一化 ─┘
   → YAML 配置解析
-  → 原始计数及泊松方差
-  → monitor / time / none 归一化
   → q-map
   → 自动 q 范围及手动边界解析
   → 无权径向平均
@@ -27,11 +26,12 @@
 - 基于探测器几何的 q-map；
 - 自动 q 覆盖范围及手动 q 边界；
 - 按百万 monitor 计数、按一小时或不归一化；
-- 无 mask、无校正径向平均；
+- 独立归一化后的空 Cell/背景扣除及方差传播；
+- 无 mask 径向平均；
 - 完整 `ReductionResult` 及双结果输出；
 - `reduce` CLI 与分级日志。
 
-尚未实现：mask、暗计数、灵敏度、立体角、透射率、样品厚度、空 Cell/背景扣除、blocked beam 扣除以及绝对强度标定。相关配置一旦启用会明确失败，不会被静默忽略。
+尚未实现：mask、暗计数、灵敏度、立体角、透射率、样品厚度、blocked beam 扣除以及绝对强度标定。相关配置一旦启用会明确失败，不会被静默忽略。
 
 ## 安装
 
@@ -73,6 +73,7 @@ output/snapshots/sample.h5
 - `-o, --output-dir DIR`：修改输出根目录；
 - `--instrument-config FILE`：使用指定仪器 YAML；
 - `--beam-center X Y`：临时指定束流中心；省略时使用探测器几何中心；
+- `--empty-cell FILE`：提供空 Cell/背景 ASCII；同时需要在 YAML 中启用 `subtract_empty_cell`；
 - `--overwrite`：同时允许替换同一 ID 的 `.dat` 与 `.h5`；
 - `-v`：DEBUG 日志，必须放在 `reduce` 子命令之前；
 - `--log-file FILE`：追加保存 UTF-8 日志，同样是全局参数。
@@ -85,6 +86,21 @@ sans-reduce -v --log-file logs/reduce.log reduce data/sample.txt `
   --wavelength 6.0 `
   --output-dir output `
   --overwrite
+```
+
+空 Cell 扣除需要先在用户 YAML 中设置：
+
+```yaml
+subtract_empty_cell: true
+```
+
+然后提供背景文件：
+
+```powershell
+sans-reduce reduce data/sample.txt `
+  --empty-cell data/empty_cell.txt `
+  --config config/reduction.yaml `
+  --wavelength 6.0
 ```
 
 ## 用户曲线 `.dat`
@@ -110,14 +126,14 @@ Q                   I(Q)                Sigma I(Q)
 
 开发快照默认位于 `output/snapshots/`，用于归档和复现。主要内容包括：
 
-- 样品 `Scan` 的全部字段和原始探测器矩阵；
+- 样品及可选空 Cell `Scan` 的全部字段和原始探测器矩阵；
 - 原始 ASCII、用户 YAML、仪器 YAML 的原文、路径、大小和 SHA-256；
 - 完整解析后的 `ReductionConfig`；
-- 原始计数、原始方差、归一化强度和方差；
+- 原始计数、原始方差、样品与空 Cell 的归一化结果，以及扣除后的二维强度和方差；
 - q-map、解析后的 q 范围、q bin edges；
 - 最终 q、I、dI、`n_pixels`；
 - 规约完成时间、CLI 参数、软件版本和完整 provenance；
-- 空 Cell/背景和 blocked beam 预留接口的状态。
+- 空 Cell/背景扣除状态和 blocked beam 预留接口状态。
 
 快照是面向项目开发者的机器可读格式；用户绘图和后续拟合应优先读取同名 `.dat`。
 
@@ -177,7 +193,7 @@ write_reduction_snapshot(
 )
 ```
 
-`ReductionInputs` 已预留 `empty_cell_scattering` 和 `blocked_beam`。空 Cell 就是背景，不存在另一套独立“背景”输入。现阶段传入这两类参考数据会抛出 `NotImplementedError`。
+`empty_cell_scattering` 就是背景，不存在另一套独立“背景”输入。启用 `subtract_empty_cell` 时必须提供该输入；样品和空 Cell 会分别归一化，再逐像素相减并传播独立泊松方差。`blocked_beam` 仍是未实现的预留接口。
 
 更详细的数据契约与 HDF5 结构见 [`docs/developer-guide.md`](docs/developer-guide.md)。
 

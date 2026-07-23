@@ -20,6 +20,7 @@ from .q_range import (
     resolve_q_range,
 )
 from .radial_average import radial_average
+from .reference_subtraction import subtract_empty_cell
 from .result import ReductionInputs, ReductionResult, ScanSnapshot
 
 
@@ -27,7 +28,7 @@ logger = logging.getLogger(__name__)
 
 _BEIJING_TIMEZONE = timezone(timedelta(hours=8))
 
-SIMPLIFIED_PIPELINE_VERSION = 1
+SIMPLIFIED_PIPELINE_VERSION = 2
 
 _UNSUPPORTED_CORRECTION_FLAGS = (
     "subtract_blocked_beam",
@@ -35,7 +36,6 @@ _UNSUPPORTED_CORRECTION_FLAGS = (
     "apply_sensitivity",
     "apply_solid_angle",
     "apply_transmission",
-    "subtract_empty_cell",
     "apply_thickness",
 )
 
@@ -53,13 +53,14 @@ def reduce_scan(
     monitor/time/none normalization, calculates the detector q-map, resolves
     q-bin edges, and performs unweighted radial averaging.
 
-    Masks, scientific corrections, and absolute scaling are intentionally not
-    part of this simplified pipeline.  Enabling any corresponding config flag
-    raises ``NotImplementedError`` instead of silently ignoring it.
+    Empty-cell subtraction is supported after independently normalizing the
+    sample and reference scans.  Other masks, scientific corrections, and
+    absolute scaling remain outside this simplified pipeline; enabling their
+    config flags raises ``NotImplementedError``.
     """
 
     _validate_inputs(inputs, config, metadata)
-    _reject_reference_inputs(inputs)
+    _validate_reference_inputs(inputs, config)
     _reject_unsupported_corrections(config)
     scan = inputs.sample_scattering
     logger.debug(
@@ -87,6 +88,52 @@ def reduce_scan(
         normalized.intensity_unit,
     )
 
+    empty_cell_normalization = None
+    reduced_intensity = normalized.intensity
+    reduced_variance = normalized.variance
+    scale_uncertainty_components = None
+    relative_scale_uncertainty = (
+        normalized.relative_scale_uncertainty
+    )
+    if config.subtract_empty_cell:
+        empty_cell_scan = inputs.empty_cell_scattering
+        empty_cell_counts = _as_poisson_counts(
+            empty_cell_scan.detector_data,
+            name="empty_cell_scattering.detector_data",
+        )
+        empty_cell_normalization = normalize_detector_data(
+            empty_cell_counts,
+            empty_cell_counts.copy(),
+            normalization_mode=config.normalization_mode,
+            monitor_counts=empty_cell_scan.monitor_counts,
+            count_time_seconds=empty_cell_scan.count_time,
+        )
+        subtraction = subtract_empty_cell(
+            normalized,
+            empty_cell_normalization,
+        )
+        reduced_intensity = subtraction.intensity
+        reduced_variance = subtraction.variance
+        relative_scale_uncertainty = 0.0
+        scale_uncertainty_components = {
+            "sample_scattering": (
+                normalized.intensity,
+                normalized.relative_scale_uncertainty,
+            ),
+            "empty_cell_scattering": (
+                -empty_cell_normalization.intensity,
+                empty_cell_normalization.relative_scale_uncertainty,
+            ),
+        }
+        logger.debug(
+            "Empty-cell subtraction completed: sample=%s empty_cell=%s "
+            "sample_scale=%.12g empty_cell_scale=%.12g",
+            scan.scan_id,
+            empty_cell_scan.scan_id,
+            normalized.scale_factor,
+            empty_cell_normalization.scale_factor,
+        )
+
     q_map = calculate_q_map(raw_counts.shape, config)
     logger.debug(
         "Detector q-map calculated: q_min=%.12g q_max=%.12g",
@@ -111,32 +158,44 @@ def reduce_scan(
         scan=scan,
         config=config,
         normalized=normalized,
+        empty_cell_normalization=empty_cell_normalization,
+        empty_cell_scan_id=(
+            None
+            if inputs.empty_cell_scattering is None
+            else inputs.empty_cell_scattering.scan_id
+        ),
         q_range=q_range,
         q_bin_edges=q_bin_edges,
         metadata=metadata,
     )
 
     curve = radial_average(
-        normalized.intensity,
-        normalized.variance,
+        reduced_intensity,
+        reduced_variance,
         q_map,
         q_bin_edges,
         source_scan_id=scan.scan_id,
         intensity_unit=normalized.intensity_unit,
-        relative_scale_uncertainty=(
-            normalized.relative_scale_uncertainty
-        ),
+        relative_scale_uncertainty=relative_scale_uncertainty,
+        scale_uncertainty_components=scale_uncertainty_components,
         metadata=result_metadata,
     )
     completed_at = datetime.now(_BEIJING_TIMEZONE).replace(microsecond=0)
     result = ReductionResult(
         sample_scan=ScanSnapshot.from_scan(scan),
-        empty_cell_scan=None,
+        empty_cell_scan=(
+            None
+            if inputs.empty_cell_scattering is None
+            else ScanSnapshot.from_scan(inputs.empty_cell_scattering)
+        ),
         blocked_beam_scan=None,
         config=config,
         raw_counts=raw_counts,
         raw_variance=raw_variance,
         normalization=normalized,
+        empty_cell_normalization=empty_cell_normalization,
+        reduced_intensity=reduced_intensity,
+        reduced_variance=reduced_variance,
         q_map=q_map,
         q_range=q_range,
         q_bin_edges=q_bin_edges,
@@ -167,52 +226,86 @@ def _validate_inputs(
     if metadata is not None and not isinstance(metadata, Mapping):
         raise TypeError("metadata must be a mapping or None.")
     scan = inputs.sample_scattering
+    _validate_scan(scan, name="sample_scattering")
+
+    if inputs.empty_cell_scattering is not None:
+        _validate_scan(
+            inputs.empty_cell_scattering,
+            name="empty_cell_scattering",
+        )
+    if inputs.blocked_beam is not None:
+        _validate_scan(inputs.blocked_beam, name="blocked_beam")
+
+
+def _validate_scan(scan: Scan, *, name: str) -> None:
+    """Validate one scan used by the public pipeline."""
+
     if not isinstance(scan.scan_id, str):
-        raise TypeError("scan.scan_id must be a string.")
+        raise TypeError(f"{name}.scan_id must be a string.")
     if not scan.scan_id.strip():
-        raise ValueError("scan.scan_id must not be empty.")
+        raise ValueError(f"{name}.scan_id must not be empty.")
     if not isinstance(scan.detector_data, np.ndarray):
-        raise TypeError("scan.detector_data must be a numpy array.")
+        raise TypeError(f"{name}.detector_data must be a numpy array.")
 
     scan.validate()
 
 
-def _reject_reference_inputs(inputs: ReductionInputs) -> None:
-    """Fail explicitly until reference-signal subtraction is implemented."""
+def _validate_reference_inputs(
+        inputs: ReductionInputs,
+        config: ReductionConfig,
+) -> None:
+    """Require explicit empty-cell intent and reject blocked-beam input."""
 
-    provided = []
-    if inputs.empty_cell_scattering is not None:
-        provided.append("empty_cell_scattering")
     if inputs.blocked_beam is not None:
-        provided.append("blocked_beam")
-    if provided:
-        names = ", ".join(provided)
         raise NotImplementedError(
-            "reference-signal subtraction is not implemented for supplied "
-            f"input(s): {names}."
+            "blocked-beam subtraction is not implemented for supplied "
+            "input: blocked_beam."
+        )
+    empty_cell = inputs.empty_cell_scattering
+    if config.subtract_empty_cell and empty_cell is None:
+        raise ValueError(
+            "empty_cell_scattering is required when "
+            "subtract_empty_cell is enabled."
+        )
+    if not config.subtract_empty_cell and empty_cell is not None:
+        raise ValueError(
+            "empty_cell_scattering was provided but subtract_empty_cell "
+            "is disabled."
+        )
+    if (
+        empty_cell is not None
+        and empty_cell.detector_shape
+        != inputs.sample_scattering.detector_shape
+    ):
+        raise ValueError(
+            "sample and empty-cell detector shapes must match."
         )
 
 
-def _as_poisson_counts(detector_data: np.ndarray) -> np.ndarray:
+def _as_poisson_counts(
+        detector_data: np.ndarray,
+        *,
+        name: str = "scan.detector_data",
+) -> np.ndarray:
     """Return finite, non-negative float64 counts for Poisson variance."""
 
     if detector_data.size == 0:
-        raise ValueError("scan.detector_data must not be empty.")
+        raise ValueError(f"{name} must not be empty.")
     if not np.issubdtype(
             detector_data.dtype, np.number
     ) or np.issubdtype(detector_data.dtype, np.complexfloating):
         raise TypeError(
-            "scan.detector_data must contain real numeric counts."
+            f"{name} must contain real numeric counts."
         )
 
     counts = np.asarray(detector_data, dtype=np.float64).copy()
     if not np.all(np.isfinite(counts)):
         raise ValueError(
-            "scan.detector_data must contain only finite counts."
+            f"{name} must contain only finite counts."
         )
     if np.any(counts < 0):
         raise ValueError(
-            "scan.detector_data must contain non-negative raw counts for "
+            f"{name} must contain non-negative raw counts for "
             "Poisson variance initialization."
         )
     return counts
@@ -242,6 +335,8 @@ def _build_metadata(
         scan: Scan,
         config: ReductionConfig,
         normalized: NormalizationResult,
+        empty_cell_normalization: Optional[NormalizationResult],
+        empty_cell_scan_id: Optional[str],
         q_range: ResolvedQRange,
         q_bin_edges: np.ndarray,
         metadata: Optional[Mapping[str, Any]],
@@ -259,7 +354,7 @@ def _build_metadata(
         "raw_variance_model": "poisson_counts",
         "detector_shape": list(scan.detector_shape),
         "mask_applied": False,
-        "corrections_applied": False,
+        "corrections_applied": config.subtract_empty_cell,
         "absolute_scaled": False,
     }
     result["reduction_config"] = asdict(config)
@@ -272,6 +367,41 @@ def _build_metadata(
         "relative_scale_uncertainty": (
             normalized.relative_scale_uncertainty
         ),
+    }
+    if empty_cell_normalization is not None:
+        result["empty_cell_normalization"] = {
+            "mode": empty_cell_normalization.mode,
+            "scale_factor": empty_cell_normalization.scale_factor,
+            "reference_value": empty_cell_normalization.reference_value,
+            "reference_target": empty_cell_normalization.reference_target,
+            "intensity_unit": empty_cell_normalization.intensity_unit,
+            "relative_scale_uncertainty": (
+                empty_cell_normalization.relative_scale_uncertainty
+            ),
+        }
+    result["reference_subtraction"] = {
+        "empty_cell_is_background": True,
+        "empty_cell_status": (
+            "applied"
+            if empty_cell_normalization is not None
+            else "not_requested"
+        ),
+        "empty_cell_scan_id": (
+            None
+            if empty_cell_normalization is None
+            else empty_cell_scan_id
+        ),
+        "operation": (
+            "normalized_sample_minus_normalized_empty_cell"
+            if empty_cell_normalization is not None
+            else None
+        ),
+        "pixel_variance_model": (
+            "sum_of_independent_scaled_poisson_variances"
+            if empty_cell_normalization is not None
+            else None
+        ),
+        "blocked_beam_status": "not_implemented",
     }
     result["q_range"] = {
         **asdict(q_range),

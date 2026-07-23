@@ -21,7 +21,7 @@ from sans_reduction.reduction import ReductionResult, ScanSnapshot
 
 logger = logging.getLogger(__name__)
 
-REDUCTION_SNAPSHOT_FORMAT_VERSION = 1
+REDUCTION_SNAPSHOT_FORMAT_VERSION = 2
 _UTF8 = h5py.string_dtype(encoding="utf-8")
 
 
@@ -30,6 +30,7 @@ def write_reduction_snapshot(
         output_path: Union[str, Path],
         *,
         raw_input_path: Optional[Union[str, Path]] = None,
+        empty_cell_input_path: Optional[Union[str, Path]] = None,
         user_config_path: Optional[Union[str, Path]] = None,
         instrument_config_path: Optional[Union[str, Path]] = None,
         command_line: Optional[Sequence[str]] = None,
@@ -51,12 +52,21 @@ def write_reduction_snapshot(
     path = _as_hdf5_path(output_path)
     _validate_destination(path, overwrite)
     source_paths = {
-        "raw_scan": _as_optional_file(raw_input_path, "raw_input_path"),
+        "raw_scan": _as_optional_file(
+            raw_input_path,
+            "raw_input_path"
+        ),
+        "empty_cell_scan": _as_optional_file(
+            empty_cell_input_path,
+            "empty_cell_input_path",
+        ),
         "user_config": _as_optional_file(
-            user_config_path, "user_config_path"
+            user_config_path,
+            "user_config_path"
         ),
         "instrument_config": _as_optional_file(
-            instrument_config_path, "instrument_config_path"
+            instrument_config_path,
+            "instrument_config_path"
         ),
     }
 
@@ -116,11 +126,17 @@ def _write_snapshot(
         inputs.create_group("empty_cell_scattering", track_order=True),
         result.empty_cell_scan,
         role="background_empty_cell_scattering",
+        subtraction_status=(
+            "applied"
+            if result.empty_cell_scan is not None
+            else "not_requested"
+        ),
     )
     _write_reference_group(
         inputs.create_group("blocked_beam", track_order=True),
         result.blocked_beam_scan,
         role="blocked_beam",
+        subtraction_status="not_implemented",
     )
 
     documents = inputs.create_group("source_documents", track_order=True)
@@ -148,6 +164,50 @@ def _write_snapshot(
         intermediate,
         "normalized_variance",
         result.normalization.variance,
+    )
+    if result.empty_cell_normalization is not None:
+        _write_array(
+            intermediate,
+            "empty_cell_normalized_intensity",
+            result.empty_cell_normalization.intensity,
+        )
+        _write_array(
+            intermediate,
+            "empty_cell_normalized_variance",
+            result.empty_cell_normalization.variance,
+        )
+        _write_json_dataset(
+            intermediate,
+            "empty_cell_normalization_json",
+            {
+                "mode": result.empty_cell_normalization.mode,
+                "scale_factor": (
+                    result.empty_cell_normalization.scale_factor
+                ),
+                "reference_value": (
+                    result.empty_cell_normalization.reference_value
+                ),
+                "reference_target": (
+                    result.empty_cell_normalization.reference_target
+                ),
+                "intensity_unit": (
+                    result.empty_cell_normalization.intensity_unit
+                ),
+                "relative_scale_uncertainty": (
+                    result.empty_cell_normalization
+                    .relative_scale_uncertainty
+                ),
+            },
+        )
+    _write_array(
+        intermediate,
+        "reduced_intensity",
+        result.reduced_intensity,
+    )
+    _write_array(
+        intermediate,
+        "reduced_variance",
+        result.reduced_variance,
     )
     _write_array(intermediate, "q_map", result.q_map)
     _write_array(intermediate, "q_bin_edges", result.q_bin_edges)
@@ -246,11 +306,12 @@ def _write_reference_group(
         scan: Optional[ScanSnapshot],
         *,
         role: str,
+        subtraction_status: str,
 ) -> None:
-    """Record reserved reference-input state without hiding missing science."""
+    """Record reference-input state without hiding missing science."""
 
     group.attrs["role"] = role
-    group.attrs["subtraction_status"] = "not_implemented"
+    group.attrs["subtraction_status"] = subtraction_status
     group.attrs["provided"] = scan is not None
     if scan is not None:
         _write_scan_group(group, scan, role=role)

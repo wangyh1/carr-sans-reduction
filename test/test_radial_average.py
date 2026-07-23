@@ -136,6 +136,36 @@ def test_monitor_scale_uncertainty_is_added_at_bin_level():
     assert details["scale_uncertainty_is_correlated"] is True
 
 
+def test_independent_scale_uncertainty_components_are_added_at_bin_level():
+    sample = np.array([[20.0, 20.0]])
+    empty_cell = np.array([[-16.0, -16.0]])
+    curve = radial_average(
+        sample + empty_cell,
+        np.array([[104.0, 104.0]]),
+        np.array([[0.1, 0.2]]),
+        np.array([0.1, 0.2]),
+        source_scan_id="sample",
+        intensity_unit="counts_per_million_monitor",
+        scale_uncertainty_components={
+            "sample_scattering": (sample, 0.1),
+            "empty_cell_scattering": (empty_cell, 0.2),
+        },
+    )
+
+    statistical_variance = (104.0 + 104.0) / 2 ** 2
+    scale_variance = (20.0 * 0.1) ** 2 + (-16.0 * 0.2) ** 2
+    assert curve.intensity[0] == pytest.approx(4.0)
+    assert curve.uncertainty[0] == pytest.approx(
+        np.sqrt(statistical_variance + scale_variance)
+    )
+    details = curve.metadata["radial_average"]
+    assert set(details["scale_uncertainty_components"]) == {
+        "sample_scattering",
+        "empty_cell_scattering",
+    }
+    assert details["scale_uncertainty_is_correlated"] is True
+
+
 def test_negative_intensity_is_allowed():
     curve = make_curve(
         intensity=np.array([

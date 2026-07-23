@@ -20,9 +20,8 @@ from .q_range import ResolvedQRange
 class ReductionInputs:
     """Scientific inputs reserved by the reduction workflow.
 
-    Empty-cell scattering is the background measurement.  The two reference
-    inputs are part of the public data contract now, while their subtraction
-    algorithms remain deliberately unimplemented.
+    Empty-cell scattering is the supported background measurement.
+    Blocked-beam input remains reserved for a later correction stage.
     """
 
     sample_scattering: Scan
@@ -93,6 +92,9 @@ class ReductionResult:
     raw_counts: np.ndarray
     raw_variance: np.ndarray
     normalization: NormalizationResult
+    empty_cell_normalization: Optional[NormalizationResult]
+    reduced_intensity: np.ndarray
+    reduced_variance: np.ndarray
     q_map: np.ndarray
     q_range: ResolvedQRange
     q_bin_edges: np.ndarray
@@ -112,6 +114,17 @@ class ReductionResult:
             raise TypeError("config must be a ReductionConfig.")
         if not isinstance(self.normalization, NormalizationResult):
             raise TypeError("normalization must be a NormalizationResult.")
+        if (
+            self.empty_cell_normalization is not None
+            and not isinstance(
+                self.empty_cell_normalization,
+                NormalizationResult,
+            )
+        ):
+            raise TypeError(
+                "empty_cell_normalization must be a "
+                "NormalizationResult or None."
+            )
         if not isinstance(self.q_range, ResolvedQRange):
             raise TypeError("q_range must be a ResolvedQRange.")
         if not isinstance(self.iq_curve, IqCurve):
@@ -120,6 +133,12 @@ class ReductionResult:
         raw_counts = _readonly_array("raw_counts", self.raw_counts, 2)
         raw_variance = _readonly_array(
             "raw_variance", self.raw_variance, 2
+        )
+        reduced_intensity = _readonly_array(
+            "reduced_intensity", self.reduced_intensity, 2
+        )
+        reduced_variance = _readonly_array(
+            "reduced_variance", self.reduced_variance, 2
         )
         q_map = _readonly_array("q_map", self.q_map, 2)
         q_bin_edges = _readonly_array(
@@ -134,6 +153,38 @@ class ReductionResult:
         if self.normalization.intensity.shape != raw_counts.shape:
             raise ValueError(
                 "normalization arrays must match raw_counts shape."
+            )
+        if reduced_intensity.shape != raw_counts.shape:
+            raise ValueError(
+                "reduced_intensity must match raw_counts shape."
+            )
+        if reduced_variance.shape != raw_counts.shape:
+            raise ValueError(
+                "reduced_variance must match raw_counts shape."
+            )
+        if np.any(reduced_variance < 0):
+            raise ValueError("reduced_variance values must be non-negative.")
+        if (
+            self.empty_cell_normalization is not None
+            and self.empty_cell_normalization.intensity.shape
+            != raw_counts.shape
+        ):
+            raise ValueError(
+                "empty_cell_normalization arrays must match raw_counts shape."
+            )
+        if (
+            (self.empty_cell_scan is None)
+            != (self.empty_cell_normalization is None)
+        ):
+            raise ValueError(
+                "empty_cell_scan and empty_cell_normalization must either "
+                "both be present or both be absent."
+            )
+        if self.config.subtract_empty_cell != (
+            self.empty_cell_scan is not None
+        ):
+            raise ValueError(
+                "empty-cell result state must match subtract_empty_cell."
             )
         if len(q_bin_edges) != self.config.q_bin_count + 1:
             raise ValueError(
@@ -157,6 +208,16 @@ class ReductionResult:
 
         object.__setattr__(self, "raw_counts", raw_counts)
         object.__setattr__(self, "raw_variance", raw_variance)
+        object.__setattr__(
+            self,
+            "reduced_intensity",
+            reduced_intensity,
+        )
+        object.__setattr__(
+            self,
+            "reduced_variance",
+            reduced_variance,
+        )
         object.__setattr__(self, "q_map", q_map)
         object.__setattr__(self, "q_bin_edges", q_bin_edges)
         object.__setattr__(self, "title", self.title.strip())

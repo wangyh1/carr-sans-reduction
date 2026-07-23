@@ -1,7 +1,7 @@
 """Reduce two-dimensional detector values to an unweighted I(q) curve."""
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from numbers import Real
 from typing import Any, Optional
 
@@ -19,6 +19,9 @@ def radial_average(
         source_scan_id: str,
         intensity_unit: str,
         relative_scale_uncertainty: float = 0.0,
+        scale_uncertainty_components: Optional[
+            Mapping[str, Sequence]
+        ] = None,
         metadata: Optional[Mapping[str, Any]] = None,
 ) -> IqCurve:
     """Calculate an unweighted radial average without masks or corrections.
@@ -26,7 +29,9 @@ def radial_average(
     Pixel intensity is averaged arithmetically in each q bin.  Independent
     pixel variances are propagated through that mean.  A shared relative scale
     uncertainty, such as monitor-count uncertainty, is added at bin level and
-    retained in metadata as a correlated contribution.
+    retained in metadata as a correlated contribution.  A subtraction may
+    instead provide multiple independent correlated scale components; each
+    component is propagated from its own pre-subtraction detector intensity.
 
     Empty bins are omitted.  Bin intervals are left-closed and right-open,
     except that the final interval includes its right endpoint.
@@ -53,6 +58,10 @@ def radial_average(
     scale_uncertainty = _as_non_negative_finite_real(
         "relative_scale_uncertainty",
         relative_scale_uncertainty,
+    )
+    scale_components = _as_scale_uncertainty_components(
+        scale_uncertainty_components,
+        detector_shape=working_intensity.shape,
     )
     result_metadata = _copy_metadata(metadata)
 
@@ -116,6 +125,29 @@ def radial_average(
         scale_variance = (
             mean_intensity * scale_uncertainty
         ) ** 2
+        component_metadata = {}
+        for component_name, (
+            component_intensity,
+            component_uncertainty,
+        ) in scale_components.items():
+            component_selected = component_intensity.ravel()[in_range]
+            component_sum = np.bincount(
+                bin_indices,
+                weights=component_selected,
+                minlength=bin_count,
+            )
+            component_mean = (
+                component_sum[nonempty] / populated_counts_float
+            )
+            scale_variance += (
+                component_mean * component_uncertainty
+            ) ** 2
+            component_metadata[component_name] = {
+                "relative_scale_uncertainty": component_uncertainty,
+                "scale_uncertainty_is_correlated": (
+                    component_uncertainty > 0
+                ),
+            }
         total_variance = statistical_variance + scale_variance
         uncertainty = np.sqrt(total_variance)
 
@@ -141,7 +173,14 @@ def radial_average(
         "q_min_inv_angstrom": float(edges[0]),
         "q_max_inv_angstrom": float(edges[-1]),
         "relative_scale_uncertainty": scale_uncertainty,
-        "scale_uncertainty_is_correlated": scale_uncertainty > 0,
+        "scale_uncertainty_components": component_metadata,
+        "scale_uncertainty_is_correlated": (
+            scale_uncertainty > 0
+            or any(
+                uncertainty > 0
+                for _, uncertainty in scale_components.values()
+            )
+        ),
     }
 
     return IqCurve(
@@ -227,6 +266,56 @@ def _copy_metadata(
     if not isinstance(metadata, Mapping):
         raise TypeError("metadata must be a mapping or None.")
     return dict(metadata)
+
+
+def _as_scale_uncertainty_components(
+        values: Optional[Mapping[str, Sequence]],
+        *,
+        detector_shape: tuple,
+) -> dict:
+    """Validate independent correlated scale-uncertainty components."""
+
+    if values is None:
+        return {}
+    if not isinstance(values, Mapping):
+        raise TypeError(
+            "scale_uncertainty_components must be a mapping or None."
+        )
+
+    result = {}
+    for raw_name, component in values.items():
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            raise ValueError(
+                "scale uncertainty component names must be non-empty strings."
+            )
+        name = raw_name.strip()
+        if (
+            isinstance(component, (str, bytes))
+            or not isinstance(component, Sequence)
+            or len(component) != 2
+        ):
+            raise TypeError(
+                f"scale uncertainty component {name!r} must contain "
+                "an intensity array and a relative uncertainty."
+            )
+        component_intensity = _as_detector_array(
+            f"scale uncertainty component {name!r} intensity",
+            component[0],
+        )
+        if component_intensity.shape != detector_shape:
+            raise ValueError(
+                f"scale uncertainty component {name!r} intensity must "
+                "match detector shape."
+            )
+        component_uncertainty = _as_non_negative_finite_real(
+            f"scale uncertainty component {name!r} relative uncertainty",
+            component[1],
+        )
+        result[name] = (
+            component_intensity,
+            component_uncertainty,
+        )
+    return result
 
 
 __all__ = ["radial_average"]
