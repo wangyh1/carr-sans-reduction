@@ -10,13 +10,19 @@ import numpy as np
 
 from sans_reduction.calibration import (
     DEFAULT_BEAM_CENTER_SECTOR_COUNT,
+    DEFAULT_TRANSMISSION_MORPHOLOGY_SIZE,
+    DEFAULT_TRANSMISSION_ROI_DILATION_ITERATIONS,
+    DEFAULT_TRANSMISSION_SMOOTHING_SIGMA_PIXELS,
+    DEFAULT_TRANSMISSION_THRESHOLD_RATIO,
     SILVER_STEARATE_D_SPACING_ANGSTROM,
     calibrate_beam_center,
     calibrate_detector_distance_offset,
+    calculate_transmission,
 )
 from sans_reduction.io import (
     format_beam_center_calibration,
     format_detector_distance_offset_calibration,
+    format_transmission_calculation,
     read_ascii_scan,
     read_config_mapping,
     read_mask_definition,
@@ -25,6 +31,7 @@ from sans_reduction.io import (
     write_detector_distance_offset_calibration,
     write_iq_curve,
     write_reduction_snapshot,
+    write_transmission_calculation,
 )
 from sans_reduction.logging_config import setup_logging
 from sans_reduction.models import Scan
@@ -290,6 +297,96 @@ def build_parser() -> argparse.ArgumentParser:
         "--overwrite",
         action="store_true",
         help="Replace an existing calibration YAML report",
+    )
+
+    transmission_parser = subparsers.add_parser(
+        "calculate-transmission",
+        help=(
+            "Calculate sample or empty-cell transmission from direct and "
+            "transmitted beams"
+        ),
+    )
+    transmission_parser.add_argument(
+        "direct",
+        type=Path,
+        help="Beamstop-removed direct-beam ASCII raw data file",
+    )
+    transmission_parser.add_argument(
+        "transmitted",
+        type=Path,
+        help=(
+            "Beamstop-removed sample or empty-cell transmitted-beam ASCII "
+            "raw data file"
+        ),
+    )
+    transmission_parser.add_argument(
+        "--mask",
+        type=Path,
+        default=None,
+        help="Optional versioned YAML detector-mask definition",
+    )
+    transmission_parser.add_argument(
+        "-c",
+        "--config",
+        type=Path,
+        required=True,
+        help=(
+            "Configuration YAML supplying normalization_mode "
+            "(default within the file: monitor)"
+        ),
+    )
+    transmission_parser.add_argument(
+        "--threshold-ratio",
+        type=float,
+        default=DEFAULT_TRANSMISSION_THRESHOLD_RATIO,
+        metavar="RATIO",
+        help=(
+            "Fraction from the valid-pixel median baseline to the robust "
+            "direct-beam peak "
+            f"(default: {DEFAULT_TRANSMISSION_THRESHOLD_RATIO})"
+        ),
+    )
+    transmission_parser.add_argument(
+        "--morphology-size",
+        type=int,
+        default=DEFAULT_TRANSMISSION_MORPHOLOGY_SIZE,
+        metavar="PIXELS",
+        help=(
+            "Square closing-kernel size in pixels "
+            f"(default: {DEFAULT_TRANSMISSION_MORPHOLOGY_SIZE})"
+        ),
+    )
+    transmission_parser.add_argument(
+        "--smoothing-sigma-pixels",
+        type=float,
+        default=DEFAULT_TRANSMISSION_SMOOTHING_SIGMA_PIXELS,
+        metavar="SIGMA",
+        help=(
+            "Gaussian smoothing sigma used only for ROI detection "
+            f"(default: {DEFAULT_TRANSMISSION_SMOOTHING_SIGMA_PIXELS})"
+        ),
+    )
+    transmission_parser.add_argument(
+        "--roi-dilation-iterations",
+        type=int,
+        default=DEFAULT_TRANSMISSION_ROI_DILATION_ITERATIONS,
+        metavar="N",
+        help=(
+            "One-pixel ROI expansion iterations after component selection "
+            f"(default: {DEFAULT_TRANSMISSION_ROI_DILATION_ITERATIONS})"
+        ),
+    )
+    transmission_parser.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        default=None,
+        help="Write a YAML report instead of printing it to stdout",
+    )
+    transmission_parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Replace an existing transmission YAML report",
     )
     return parser
 
@@ -580,6 +677,75 @@ def calibrate_detector_distance_command(
         )
 
 
+def calculate_transmission_command(args: argparse.Namespace) -> None:
+    """Calculate a background-free direct-beam transmission ratio."""
+
+    logger.info(
+        "Transmission calculation started: direct=%s transmitted=%s "
+        "config=%s",
+        args.direct,
+        args.transmitted,
+        args.config,
+    )
+    direct_scan = read_ascii_scan(args.direct)
+    transmitted_scan = read_ascii_scan(args.transmitted)
+    config_values = read_config_mapping(args.config)
+    normalization_mode = config_values.get(
+        "normalization_mode",
+        "monitor",
+    )
+    mask_definition = (
+        None
+        if args.mask is None
+        else read_mask_definition(args.mask)
+    )
+    valid_pixel_mask = (
+        None
+        if mask_definition is None
+        else compile_valid_pixel_mask(
+            mask_definition,
+            detector_shape=direct_scan.detector_shape,
+        )
+    )
+
+    result = calculate_transmission(
+        direct_scan,
+        transmitted_scan,
+        normalization_mode=normalization_mode,
+        valid_pixel_mask=valid_pixel_mask,
+        threshold_ratio=args.threshold_ratio,
+        morphology_size=args.morphology_size,
+        smoothing_sigma_pixels=args.smoothing_sigma_pixels,
+        roi_dilation_iterations=args.roi_dilation_iterations,
+    )
+    logger.info(
+        "Transmission calculation completed: direct=%s transmitted=%s "
+        "transmission=%.8g uncertainty=%.3g roi_pixels=%d "
+        "normalization=%s",
+        result.direct_scan_id,
+        result.transmitted_scan_id,
+        result.transmission,
+        result.statistical_standard_uncertainty,
+        result.roi_pixel_count,
+        result.normalization_mode,
+    )
+    if args.output is None:
+        print(
+            format_transmission_calculation(result),
+            end="",
+        )
+    else:
+        write_transmission_calculation(
+            result,
+            args.output,
+            overwrite=args.overwrite,
+        )
+        logger.info(
+            "Transmission calculation report written: output=%s",
+            args.output,
+        )
+
+
 def _load_calibration_corrections(
         args: argparse.Namespace,
         *,
@@ -780,6 +946,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             calibrate_beam_center_command(args)
         elif args.command == "calibrate-detector-distance":
             calibrate_detector_distance_command(args)
+        elif args.command == "calculate-transmission":
+            calculate_transmission_command(args)
         else:
             raise ValueError(f"Unknown command: {args.command}")
     except _EXPECTED_COMMAND_ERRORS as error:

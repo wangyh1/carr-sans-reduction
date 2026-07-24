@@ -10,6 +10,7 @@ import yaml
 from sans_reduction.calibration import (
     BeamCenterCalibrationResult,
     DetectorDistanceOffsetCalibrationResult,
+    TransmissionResult,
 )
 
 
@@ -82,6 +83,40 @@ def write_detector_distance_offset_calibration(
     )
 
 
+def format_transmission_calculation(
+        result: TransmissionResult,
+) -> str:
+    """Return one direct/transmitted-beam calculation YAML report."""
+
+    if not isinstance(result, TransmissionResult):
+        raise TypeError(
+            "result must be a TransmissionResult object."
+        )
+    return yaml.safe_dump(
+        result.to_mapping(),
+        allow_unicode=True,
+        sort_keys=False,
+    )
+
+
+def write_transmission_calculation(
+        result: TransmissionResult,
+        output_path: Union[str, Path],
+        *,
+        overwrite: bool = False,
+) -> None:
+    """Atomically write one transmission calculation YAML report."""
+
+    if not isinstance(overwrite, bool):
+        raise TypeError("overwrite must be a boolean.")
+    text = format_transmission_calculation(result)
+    _write_calibration_report(
+        text,
+        output_path,
+        overwrite=overwrite,
+    )
+
+
 def _write_calibration_report(
         text: str,
         output_path: Union[str, Path],
@@ -143,6 +178,8 @@ def _as_yaml_path(output_path: Union[str, Path]) -> Path:
 __all__ = [
     "format_beam_center_calibration",
     "format_detector_distance_offset_calibration",
+    "format_transmission_calculation",
     "write_beam_center_calibration",
     "write_detector_distance_offset_calibration",
+    "write_transmission_calculation",
 ]

@@ -186,6 +186,40 @@ def write_uniform_scan(
     return path
 
 
+def make_transmission_files(tmp_path):
+    direct = np.zeros((8, 8), dtype=np.int64)
+    direct[2:6, 2:6] = 100
+    transmitted = np.zeros_like(direct)
+    transmitted[2:6, 2:6] = 50
+
+    def write_scan(path, values, monitor_counts):
+        matrix_lines = [
+            ",".join(str(value) for value in row)
+            for row in values
+        ]
+        path.write_text(
+            "\n".join([
+                "# motor positions = 500,0",
+                "# count time = 60",
+                f"# monitor counts = {monitor_counts}",
+                "################",
+                *matrix_lines,
+            ]),
+            encoding="utf-8",
+        )
+
+    direct_path = tmp_path / "direct.txt"
+    transmitted_path = tmp_path / "transmitted.txt"
+    config_path = tmp_path / "transmission_config.yaml"
+    write_scan(direct_path, direct, 2000)
+    write_scan(transmitted_path, transmitted, 1000)
+    config_path.write_text(
+        "normalization_mode: monitor\n",
+        encoding="utf-8",
+    )
+    return direct_path, transmitted_path, config_path
+
+
 def test_reduce_parser_requires_explicit_config(tmp_path):
     parser = build_parser()
     with pytest.raises(SystemExit):
@@ -225,6 +259,17 @@ def test_detector_distance_parser_requires_wavelength_and_fixed_center(
         parser.parse_args([
             "calibrate-detector-distance",
             str(tmp_path / "silver.txt"),
+        ])
+
+
+def test_transmission_parser_requires_explicit_config(tmp_path):
+    parser = build_parser()
+
+    with pytest.raises(SystemExit):
+        parser.parse_args([
+            "calculate-transmission",
+            str(tmp_path / "direct.txt"),
+            str(tmp_path / "transmitted.txt"),
         ])
 
 
@@ -876,6 +921,59 @@ def test_detector_distance_command_applies_background_and_mask(
     assert processing["background_subtraction"]["applied"] is True
     assert processing["mask"]["provided"] is True
     assert processing["mask"]["masked_pixel_count"] == 1
+
+
+def test_transmission_command_prints_background_free_yaml(tmp_path, capsys):
+    direct_path, transmitted_path, config_path = (
+        make_transmission_files(tmp_path)
+    )
+
+    exit_code = main([
+        "calculate-transmission",
+        str(direct_path),
+        str(transmitted_path),
+        "--config",
+        str(config_path),
+        "--morphology-size",
+        "1",
+    ])
+
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    report = yaml.safe_load(captured.out)
+    assert report["format"] == "carr-sans-transmission-calculation"
+    assert report["transmission"]["value"] == pytest.approx(1.0)
+    assert "background_subtraction" not in report["processing"]
+    assert report["roi"]["pixel_count"] > 0
+    assert "Transmission calculation completed" in captured.err
+
+
+def test_transmission_command_writes_protected_yaml_report(tmp_path, capsys):
+    direct_path, transmitted_path, config_path = (
+        make_transmission_files(tmp_path)
+    )
+    output_path = tmp_path / "calibration" / "sample_transmission.yaml"
+    arguments = [
+        "calculate-transmission",
+        str(direct_path),
+        str(transmitted_path),
+        "--config",
+        str(config_path),
+        "--morphology-size",
+        "1",
+        "--output",
+        str(output_path),
+    ]
+
+    assert main(arguments) == 0
+    report = yaml.safe_load(output_path.read_text(encoding="utf-8"))
+    assert report["transmission"]["value"] == pytest.approx(1.0)
+    original_text = output_path.read_text(encoding="utf-8")
+
+    assert main(arguments) == 1
+    assert "overwrite=True" in capsys.readouterr().err
+    assert output_path.read_text(encoding="utf-8") == original_text
+    assert main([*arguments, "--overwrite"]) == 0
 
 
 def test_verbose_file_log_contains_all_library_stage_details(tmp_path):

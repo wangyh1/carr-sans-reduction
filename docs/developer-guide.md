@@ -26,6 +26,8 @@
 - q 分辨率及 `Sigma Q`。
 
 配置中启用未实现步骤，或向 pipeline 传入 blocked beam 测量，都会抛出 `NotImplementedError`。
+独立的直射束透射率测量已经实现，但计算结果尚未作为矫正因子接入该
+pipeline。
 
 ## 2. 模块结构
 
@@ -35,7 +37,8 @@ src/sans_reduction/
 ├── logging_config.py
 ├── calibration/
 │   ├── beam_center.py
-│   └── detector_distance.py
+│   ├── detector_distance.py
+│   └── transmission.py
 ├── models/
 │   ├── scan.py
 │   └── iq_curve.py
@@ -295,7 +298,62 @@ empty Cell counts ─→ independent normalization ─┘
 
 提供 blocked beam scan 或启用对应开关仍会立即失败。
 
-## 9. 束流中心标定
+## 9. 透射率计算
+
+[`calculate_transmission()`](../src/sans_reduction/calibration/transmission.py)
+接收移开 beamstop 后的直射束 `Scan` 和样品或空 Cell 透射束 `Scan`。
+它不接收背景扫描，也不进行暗计数、空 Cell、挡束或局部环带背景扣除。
+
+计算顺序：
+
+1. 校验两幅有限、非负二维计数矩阵的形状一致；
+2. 合并可选 `valid_pixel_mask`；
+3. 将无效像素替换为有效像素中位数，只在 ROI 检测工作图中使用；
+4. 使用 `3×3` 中值滤波抑制孤立热像素，再做轻微高斯平滑；
+5. 取平滑图有效像素中位数为分割基线、`99.9` 百分位为稳健峰值，在两者之间按 `threshold_ratio` 计算阈值；
+6. 对阈值 mask 做方形核闭运算和孔洞填充；
+7. 只保留包含平滑图最大值的八连通区域，并按显式配置选择是否膨胀；
+8. 对直射束和透射束应用完全相同的 ROI；
+9. 使用 `normalize_detector_data()` 按 monitor、time 或 none 模式分别归一化；
+10. 从未经滤波、未经背景扣除的原始计数分别积分 ROI，计算归一化积分之比；
+11. 传播探测器泊松方差及 monitor 分母的泊松尺度误差。
+
+monitor 模式的等价标量公式为：
+
+```text
+T = (S / M_s) / (D / M_d)
+```
+
+其中 `S` 和 `D` 是同一 ROI 内的透射束与直射束原始总计数。独立泊松
+假设下：
+
+```text
+(sigma_T / T)^2 = 1/S + 1/D + 1/M_s + 1/M_d
+```
+
+`TransmissionResult` 保存只读二维 `roi_mask`、阈值参数、原始/归一化
+积分、透射率和统计标准不确定度。透射率计算不生成或保存束流中心。
+YAML 格式
+`carr-sans-transmission-calculation` 还保存完整 ROI 像素坐标、分割
+基线、稳健峰值及形态学参数。CLI：
+
+```powershell
+sans-reduce calculate-transmission direct.txt transmitted.txt `
+  --config config.yaml `
+  --mask mask.yaml `
+  --threshold-ratio 0.3 `
+  --morphology-size 2 `
+  --smoothing-sigma-pixels 0.5 `
+  --roi-dilation-iterations 0 `
+  -o transmission.yaml
+```
+
+配置文件在该命令中只提供 `normalization_mode`。生成报告不会自动改写
+配置；审核后的 `transmission.value` 可作为 `sample_transmission` 或
+`empty_cell_transmission`。当前简化规约仍拒绝 `apply_transmission`，
+透射率计算与矫正接入是两个独立边界。
+
+## 10. 束流中心标定
 
 [`calibrate_beam_center()`](../src/sans_reduction/calibration/beam_center.py)
 是独立于归约和样探距偏移量标定的高频流程。它只接收探测器数据、像素尺寸
@@ -332,7 +390,7 @@ YAML Writer 使用临时文件和原子替换，默认保护已有报告。输�
 `detector_distance_mm` 或 `detector_distance_offset_mm`，从数据契约上避免
 高频束流中心标定意外改变低频机械标定参数。
 
-## 10. 样探距偏移标定
+## 11. 样探距偏移标定
 
 [`calibrate_detector_distance_offset()`](../src/sans_reduction/calibration/detector_distance.py)
 是单扫描、固定束心的低频机械标定流程。它要求调用方显式提供当前探测器

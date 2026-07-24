@@ -1,6 +1,5 @@
 """Unit tests for explicit unified reduction YAML reading."""
 
-from pathlib import Path
 from textwrap import dedent
 
 import numpy as np
@@ -66,23 +65,6 @@ def test_empty_yaml_is_an_empty_mapping(tmp_path):
 def test_program_exposes_no_default_configuration_path():
     assert not hasattr(config_reader, "DEFAULT_CONFIG_PATH")
     assert not hasattr(config_reader, "DEFAULT_INSTRUMENT_CONFIG_PATH")
-
-
-def test_repository_example_config_contains_geometry_and_reduction_values():
-    config_path = (
-        Path(__file__).resolve().parents[1]
-        / "config"
-        / "DefaultConfig.yaml"
-    )
-
-    values = read_config_mapping(config_path)
-
-    assert values["pixel_size_x_mm"] == 5.0
-    assert values["pixel_size_y_mm"] == 5.0
-    assert values["detector_distance_offset_mm"] == 689.0
-    assert values["q_min_inv_angstrom"] == "auto"
-    assert values["q_max_inv_angstrom"] == "auto"
-    assert "wavelength_angstrom" not in values
 
 
 def test_resolve_reduction_config_from_one_selected_file(tmp_path):

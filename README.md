@@ -30,13 +30,14 @@
 - 自动 q 覆盖范围及手动 q 边界；
 - 按百万 monitor 计数、按一小时或不归一化；
 - 独立归一化后的空 Cell/背景扣除及方差传播；
+- 由移开 beamstop 的直射束和透射束计算样品或空 Cell 透射率；
 - 基于单个强衍射环的束流中心标定；
 - 使用该探测器位置对应束心的单扫描样探距电机偏移标定；
 - 版本化 YAML mask 解析、有效像素编译及 mask 后的径向平均；
 - 完整 `ReductionResult` 及双结果输出；
 - `reduce` CLI 与分级日志。
 
-尚未实现：暗计数、灵敏度、立体角、透射率、样品厚度、blocked beam
+尚未实现：暗计数、灵敏度、立体角、归约中的透射率矫正、样品厚度、blocked beam
 扣除以及绝对强度标定。相关配置一旦启用会明确失败，不会被静默忽略。
 
 ## 安装
@@ -136,6 +137,43 @@ sans-reduce reduce data/sample.txt `
   --config config/DefaultConfig.yaml `
   --wavelength 6.0
 ```
+
+透射率由移开 beamstop 后测得的直射束和样品或空 Cell 透射束计算：
+
+```powershell
+sans-reduce calculate-transmission `
+  data/trans_direct.txt `
+  data/trans_sample.txt `
+  --config config/DefaultConfig.yaml `
+  --mask config/mask.yaml `
+  --output output/sample_transmission.yaml
+```
+
+束斑 ROI 只从直射束构造，并原样用于两次测量。程序使用配置中的
+`normalization_mode` 分别归一化两幅探测器矩阵，不进行暗计数、空 Cell、
+挡束或局部环带背景扣除。monitor 模式下：
+
+```text
+T = (transmitted_roi_counts / transmitted_monitor)
+    / (direct_roi_counts / direct_monitor)
+```
+
+ROI 检测先用 `3×3` 中值滤波抑制孤立热像素，再做默认
+`sigma=0.5 pixel` 的轻微高斯平滑。阈值位于有效像素中位基线与稳健束斑
+峰值之间，默认比例为 `0.3`；随后使用 `2×2` 闭运算、填孔，并只保留
+包含平滑束斑峰值的八连通区域。可用 `--threshold-ratio`、
+`--morphology-size`、`--smoothing-sigma-pixels` 和
+`--roi-dilation-iterations` 调整。默认不膨胀 ROI；如有充分依据可显式
+增加膨胀次数。`--mask` 中的无效像素不会参与 ROI 识别或积分。
+
+滤波和平滑只用于确定 ROI，报告中的原始及归一化积分始终来自未经滤波、
+未经背景扣除的探测器计数。报告还保存 ROI 全部像素坐标、分割参数、
+透射率及泊松统计不确定度。省略 `--output` 时报告输出到 stdout；已有
+报告默认受保护。
+
+报告中的 `transmission.value` 可审核后写入配置的 `sample_transmission`
+或 `empty_cell_transmission`。透射率的计算已经实现，但
+`apply_transmission: true` 对应的归约矫正仍未接入简化 pipeline。
 
 束流中心标定不需要波长或样探距，但必须显式指定提供像素尺寸的配置：
 
@@ -283,6 +321,7 @@ from sans_reduction.reduction import (
     compile_valid_pixel_mask,
     reduce_scan,
 )
+from sans_reduction.calibration import calculate_transmission
 
 scan = read_ascii_scan("data/sample.txt")
 mask_definition = read_mask_definition("config/mask.yaml")
@@ -311,6 +350,23 @@ write_reduction_snapshot(
     config_path="config/DefaultConfig.yaml",
     mask_input_path="config/mask.yaml",
     mask_definition=mask_definition,
+)
+```
+
+透射率计算 API 直接接收两个 `Scan`，不接收背景扫描：
+
+```python
+direct = read_ascii_scan("data/trans_direct.txt")
+transmitted = read_ascii_scan("data/trans_sample.txt")
+transmission = calculate_transmission(
+    direct,
+    transmitted,
+    normalization_mode="monitor",
+    valid_pixel_mask=valid_pixel_mask,
+)
+print(
+    transmission.transmission,
+    transmission.statistical_standard_uncertainty,
 )
 ```
 
