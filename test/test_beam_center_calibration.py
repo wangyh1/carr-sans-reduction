@@ -75,6 +75,71 @@ def test_calibrate_beam_center_recovers_synthetic_physical_ring():
     assert result.center_standard_error_y_pixel >= 0
 
 
+def test_beam_center_applies_normalized_background_and_mask():
+    expected_center = (56.4, 70.7)
+    baseline_scan = make_ring_scan(center=expected_center)
+    background = np.linspace(
+        10.0,
+        70.0,
+        baseline_scan.detector_data.size,
+    ).reshape(baseline_scan.detector_shape)
+    sample_scan = Scan(
+        scan_id="silver_with_background",
+        source_file="silver_with_background.txt",
+        monitor_counts=2_000_000,
+        detector_data=2.0 * (
+            baseline_scan.detector_data + background
+        ),
+    )
+    empty_cell_scan = Scan(
+        scan_id="empty_cell",
+        source_file="empty_cell.txt",
+        monitor_counts=1_000_000,
+        detector_data=background,
+    )
+    valid_pixel_mask = np.ones(
+        baseline_scan.detector_shape,
+        dtype=np.bool_,
+    )
+    valid_pixel_mask[:, 120] = False
+    sample_scan.detector_data[:, 120] = 1.0e12
+
+    result = calibrate_beam_center(
+        sample_scan,
+        pixel_size_x_mm=4.5,
+        pixel_size_y_mm=5.5,
+        empty_cell_scattering=empty_cell_scan,
+        normalization_mode="monitor",
+        valid_pixel_mask=valid_pixel_mask,
+    )
+
+    assert result.beam_center_x_pixel == pytest.approx(
+        expected_center[0],
+        abs=0.1,
+    )
+    assert result.beam_center_y_pixel == pytest.approx(
+        expected_center[1],
+        abs=0.1,
+    )
+    assert result.normalization_mode == "monitor"
+    assert result.sample_scale_factor == pytest.approx(0.5)
+    assert result.empty_cell_scan_id == "empty_cell"
+    assert result.empty_cell_scale_factor == pytest.approx(1.0)
+    assert result.mask_provided is True
+    assert result.valid_pixel_count == 128 * 127
+    processing = result.to_mapping()["processing"]
+    assert processing["background_subtraction"]["applied"] is True
+    assert processing["mask"]["masked_pixel_count"] == 128
+
+
+def test_beam_center_rejects_mask_with_wrong_shape():
+    with pytest.raises(ValueError, match="valid_pixel_mask shape"):
+        calibrate_beam_center(
+            make_ring_scan(),
+            valid_pixel_mask=np.ones((64, 64), dtype=np.bool_),
+        )
+
+
 def test_calibrate_repository_silver_scan_from_single_strong_ring():
     data_path = (
         Path(__file__).resolve().parents[1]

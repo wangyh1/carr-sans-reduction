@@ -13,6 +13,7 @@ from scipy.optimize import least_squares
 from scipy.signal import peak_widths
 
 from sans_reduction.models import Scan
+from .preprocessing import prepare_calibration_data
 
 
 SILVER_STEARATE_D_SPACING_ANGSTROM = 48.68
@@ -44,6 +45,13 @@ class DetectorDistanceOffsetCalibrationResult:
     detector_distance_offset_mm: float
     offset_standard_error_mm: float
     method: str = _CALIBRATION_METHOD
+    normalization_mode: str = "none"
+    sample_scale_factor: float = 1.0
+    empty_cell_scan_id: Optional[str] = None
+    empty_cell_source_file: Optional[str] = None
+    empty_cell_scale_factor: Optional[float] = None
+    mask_provided: bool = False
+    valid_pixel_count: Optional[int] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.source_scan_id, str):
@@ -116,19 +124,134 @@ class DetectorDistanceOffsetCalibrationResult:
             raise ValueError(
                 f"method must be {_CALIBRATION_METHOD!r}."
             )
+        normalization_mode = _as_normalization_mode(
+            self.normalization_mode
+        )
+        sample_scale_factor = _as_positive_float(
+            "sample_scale_factor",
+            self.sample_scale_factor,
+        )
+        if not isinstance(self.mask_provided, bool):
+            raise TypeError("mask_provided must be a boolean.")
+        total_pixel_count = math.prod(self.detector_shape)
+        valid_pixel_count = (
+            total_pixel_count
+            if self.valid_pixel_count is None
+            else _as_positive_integer(
+                "valid_pixel_count",
+                self.valid_pixel_count,
+            )
+        )
+        if valid_pixel_count > total_pixel_count:
+            raise ValueError(
+                "valid_pixel_count must not exceed the detector pixel "
+                "count."
+            )
+        empty_cell_scan_id = _as_optional_non_empty_string(
+            "empty_cell_scan_id",
+            self.empty_cell_scan_id,
+        )
+        empty_cell_source_file = _as_optional_string(
+            "empty_cell_source_file",
+            self.empty_cell_source_file,
+        )
+        if empty_cell_scan_id is None:
+            if empty_cell_source_file is not None:
+                raise ValueError(
+                    "empty_cell_source_file requires empty_cell_scan_id."
+                )
+            if self.empty_cell_scale_factor is not None:
+                raise ValueError(
+                    "empty_cell_scale_factor requires empty_cell_scan_id."
+                )
+            empty_cell_scale_factor = None
+        else:
+            if self.empty_cell_scale_factor is None:
+                raise ValueError(
+                    "empty_cell_scale_factor is required when an "
+                    "empty-cell scan was subtracted."
+                )
+            empty_cell_scale_factor = _as_positive_float(
+                "empty_cell_scale_factor",
+                self.empty_cell_scale_factor,
+            )
+        if not self.mask_provided and valid_pixel_count != total_pixel_count:
+            raise ValueError(
+                "valid_pixel_count must equal the detector pixel count "
+                "when no mask was provided."
+            )
         object.__setattr__(self, "source_scan_id", source_scan_id)
         object.__setattr__(self, "ring_order", ring_order)
+        object.__setattr__(
+            self,
+            "normalization_mode",
+            normalization_mode,
+        )
+        object.__setattr__(
+            self,
+            "sample_scale_factor",
+            sample_scale_factor,
+        )
+        object.__setattr__(
+            self,
+            "empty_cell_scan_id",
+            empty_cell_scan_id,
+        )
+        object.__setattr__(
+            self,
+            "empty_cell_source_file",
+            empty_cell_source_file,
+        )
+        object.__setattr__(
+            self,
+            "empty_cell_scale_factor",
+            empty_cell_scale_factor,
+        )
+        object.__setattr__(
+            self,
+            "valid_pixel_count",
+            valid_pixel_count,
+        )
 
     def to_mapping(self) -> dict:
         """Return a stable, YAML-safe administrator calibration report."""
 
         return {
             "format": "carr-sans-detector-distance-offset-calibration",
-            "format_version": 1,
+            "format_version": 2,
             "method": self.method,
             "source": {
                 "scan_id": self.source_scan_id,
                 "file": self.source_file,
+            },
+            "processing": {
+                "normalization": {
+                    "mode": self.normalization_mode,
+                    "sample_scale_factor": self.sample_scale_factor,
+                },
+                "background_subtraction": {
+                    "applied": self.empty_cell_scan_id is not None,
+                    "empty_cell": (
+                        None
+                        if self.empty_cell_scan_id is None
+                        else {
+                            "scan_id": self.empty_cell_scan_id,
+                            "file": self.empty_cell_source_file,
+                            "scale_factor": (
+                                self.empty_cell_scale_factor
+                            ),
+                        }
+                    ),
+                },
+                "mask": {
+                    "provided": self.mask_provided,
+                    "semantics": "true_is_valid",
+                    "valid_pixel_count": self.valid_pixel_count,
+                    "masked_pixel_count": (
+                        math.prod(self.detector_shape)
+                        - self.valid_pixel_count
+                    ),
+                },
             },
             "beam_center": {
                 "x_pixel": self.beam_center_x_pixel,
@@ -198,6 +321,9 @@ def calibrate_detector_distance_offset(
         wavelength_angstrom: Real,
         pixel_size_x_mm: Real = 5.0,
         pixel_size_y_mm: Real = 5.0,
+        empty_cell_scattering: Optional[Scan] = None,
+        normalization_mode: str = "none",
+        valid_pixel_mask: Optional[np.ndarray] = None,
         reference_d_spacing_angstrom: Real = (
             SILVER_STEARATE_D_SPACING_ANGSTROM
         ),
@@ -205,11 +331,20 @@ def calibrate_detector_distance_offset(
         ring_radius_range_mm: Optional[Sequence] = None,
         border_pixels: int = 2,
 ) -> DetectorDistanceOffsetCalibrationResult:
-    """Calibrate one scan's distance offset at its fixed beam centre."""
+    """Calibrate one scan's distance offset at its fixed beam centre.
 
-    if not isinstance(scan, Scan):
-        raise TypeError("scan must be a Scan object.")
-    data = _as_calibration_data(scan)
+    Optional empty-cell data is independently normalized and subtracted before
+    fitting.  Only pixels selected by ``valid_pixel_mask`` contribute to the
+    radial profile and reference-ring fit.
+    """
+
+    prepared = prepare_calibration_data(
+        scan,
+        empty_cell_scattering=empty_cell_scattering,
+        normalization_mode=normalization_mode,
+        valid_pixel_mask=valid_pixel_mask,
+    )
+    data = prepared.intensity
     detector_shape = data.shape
     center_x, center_y = _as_beam_center(
         beam_center,
@@ -256,6 +391,7 @@ def calibrate_detector_distance_offset(
         pixel_size_y_mm=pixel_size_y,
         ring_radius_range_mm=ring_radius_range_mm,
         border_pixels=border,
+        valid_pixel_mask=prepared.valid_pixel_mask,
     )
     detector_distance = (
         radius_fit.radius_mm * distance_per_radius
@@ -289,6 +425,15 @@ def calibrate_detector_distance_offset(
             detector_distance - motor_position
         ),
         offset_standard_error_mm=distance_standard_error,
+        normalization_mode=prepared.normalization_mode,
+        sample_scale_factor=prepared.sample_scale_factor,
+        empty_cell_scan_id=prepared.empty_cell_scan_id,
+        empty_cell_source_file=prepared.empty_cell_source_file,
+        empty_cell_scale_factor=prepared.empty_cell_scale_factor,
+        mask_provided=prepared.mask_provided,
+        valid_pixel_count=int(np.count_nonzero(
+            prepared.valid_pixel_mask
+        )),
     )
 
 
@@ -301,6 +446,7 @@ def _fit_ring_radius(
         pixel_size_y_mm: float,
         ring_radius_range_mm: Optional[Sequence],
         border_pixels: int,
+        valid_pixel_mask: np.ndarray,
 ) -> _RingRadiusFit:
     height, width = data.shape
     if (
@@ -327,11 +473,18 @@ def _fit_ring_radius(
         & (x_pixel < width - border_pixels)
         & (y_pixel >= border_pixels)
         & (y_pixel < height - border_pixels)
+        & valid_pixel_mask
     )
-    clipped_data = _winsorize(data)
-    if np.ptp(clipped_data) <= (
+    if np.count_nonzero(interior) < 64:
+        raise ValueError(
+            "valid_pixel_mask leaves too little detector area for "
+            "distance calibration."
+        )
+    clipped_data = _winsorize(data, interior)
+    valid_clipped_data = clipped_data[interior]
+    if np.ptp(valid_clipped_data) <= (
         np.finfo(np.float64).eps
-        * max(1.0, float(np.max(np.abs(clipped_data))))
+        * max(1.0, float(np.max(np.abs(valid_clipped_data))))
     ):
         raise ValueError(
             "no statistically distinct diffraction peak was found."
@@ -533,34 +686,6 @@ def _parameter_standard_error(
     ))
 
 
-def _as_calibration_data(scan: Scan) -> np.ndarray:
-    if not isinstance(scan.scan_id, str) or not scan.scan_id.strip():
-        raise ValueError("scan.scan_id must be a non-empty string.")
-    if not isinstance(scan.detector_data, np.ndarray):
-        raise TypeError("scan.detector_data must be a numpy array.")
-    scan.validate()
-    values = scan.detector_data
-    if values.size == 0:
-        raise ValueError("scan.detector_data must not be empty.")
-    if min(values.shape) < 16:
-        raise ValueError(
-            "scan.detector_data must be at least 16 by 16 pixels."
-        )
-    if not np.issubdtype(values.dtype, np.number) or np.issubdtype(
-            values.dtype,
-            np.complexfloating,
-    ):
-        raise TypeError(
-            "scan.detector_data must contain real numeric values."
-        )
-    result = np.asarray(values, dtype=np.float64).copy()
-    if not np.all(np.isfinite(result)):
-        raise ValueError(
-            "scan.detector_data must contain only finite values."
-        )
-    return result
-
-
 def _detector_motor_position(scan: Scan) -> float:
     positions = scan.motor_positions
     if (
@@ -655,8 +780,14 @@ def _peak_width_mm(
     return width * radial_bin_width_mm
 
 
-def _winsorize(data: np.ndarray) -> np.ndarray:
-    lower, upper = np.percentile(data, [0.1, 99.9])
+def _winsorize(
+        data: np.ndarray,
+        valid_pixel_mask: np.ndarray,
+) -> np.ndarray:
+    lower, upper = np.percentile(
+        data[valid_pixel_mask],
+        [0.1, 99.9],
+    )
     if upper <= lower:
         return data.copy()
     return np.clip(data, lower, upper)
@@ -682,6 +813,42 @@ def _as_finite_float(name: str, value: Real) -> float:
     if not math.isfinite(result):
         raise ValueError(f"{name} must be finite.")
     return result
+
+
+def _as_normalization_mode(value: str) -> str:
+    if not isinstance(value, str):
+        raise TypeError("normalization_mode must be a string.")
+    result = value.strip().casefold()
+    if result not in {"monitor", "time", "none"}:
+        raise ValueError(
+            "normalization_mode must be one of: monitor, none, time."
+        )
+    return result
+
+
+def _as_optional_non_empty_string(
+        name: str,
+        value: Optional[str],
+) -> Optional[str]:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise TypeError(f"{name} must be a string or None.")
+    result = value.strip()
+    if not result:
+        raise ValueError(f"{name} must not be empty.")
+    return result
+
+
+def _as_optional_string(
+        name: str,
+        value: Optional[str],
+) -> Optional[str]:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise TypeError(f"{name} must be a string or None.")
+    return value
 
 
 def _as_positive_integer(name: str, value: int) -> int:

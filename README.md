@@ -143,13 +143,20 @@ sans-reduce reduce data/sample.txt `
 sans-reduce calibrate-beam-center `
   data/Silver_8mm_500_4500rpm_8h_20260513_172825.txt `
   --config config/DefaultConfig.yaml `
+  --empty-cell data/empty_cell.txt `
+  --mask config/mask.yaml `
   --output output/beam_center.yaml
 ```
 
-程序使用所选配置中的像素尺寸，以探测器几何中心为初值，将强环分为
-36 个方位扇区并进行稳健圆拟合。省略 `--output` 时，YAML 报告输出到
-stdout。可选参数：
+程序使用所选配置中的像素尺寸和归一化模式。启用
+`subtract_empty_cell: true` 时，必须通过 `--empty-cell` 提供背景扫描；
+标定扫描和空 Cell 会分别归一化后逐像素相减。`--mask` 指定的无效像素
+不会参与寻峰、径向统计或圆拟合。随后程序以探测器几何中心为初值，将
+强环分为 36 个方位扇区并进行稳健圆拟合。省略 `--output` 时，YAML
+报告输出到 stdout。可选参数：
 
+- `--empty-cell FILE`：提供空 Cell/背景扫描，必须与配置开关一致；
+- `--mask FILE`：提供版本化 YAML mask；
 - `--initial-center X Y`：指定拟合初值；
 - `--ring-radius-range-mm MIN MAX`：限制强环物理半径搜索范围；
 - `--sectors N`：修改方位扇区数；
@@ -166,6 +173,8 @@ stdout。可选参数：
 sans-reduce calibrate-detector-distance `
   data/Silver_8mm_500_4500rpm_8h_20260513_172825.txt `
   --config config/DefaultConfig.yaml `
+  --empty-cell data/empty_cell.txt `
+  --mask config/mask.yaml `
   --wavelength 5.0 `
   --beam-center 59.90 65.64 `
   --output output/detector_distance.yaml
@@ -174,8 +183,11 @@ sans-reduce calibrate-detector-distance `
 程序默认使用硬脂酸银 `48.68 Å` 的一阶衍射环，并使用所选配置中的像素尺寸。
 程序拟合物理环半径、推导实际样探距，再减去文件头中的第一个电机位置。
 不同探测器位置的束流中心可能不同，因此不跨位置合并输入或共享束心。
+背景扣除、归一化和 mask 的输入语义与束流中心标定相同。
 可选参数：
 
+- `--empty-cell FILE`：提供空 Cell/背景扫描，必须与配置开关一致；
+- `--mask FILE`：提供版本化 YAML mask；
 - `--d-spacing ANGSTROM`：覆盖参考晶面间距；
 - `--ring-order N`：选择衍射环级次；
 - `--ring-radius-range-mm MIN MAX`：限制参考环搜索范围；
@@ -183,7 +195,8 @@ sans-reduce calibrate-detector-distance `
 
 报告中的 `calibration.detector_distance_offset_mm` 对应所选配置顶层同名
 字段。命令只生成管理员审核用报告，不会自动改写配置 YAML；审核后应由
-管理员显式更新配置。
+管理员显式更新配置。两种标定报告的 `format_version` 均为 `2`；
+`processing` 节记录归一化比例、空 Cell 数据源及有效/屏蔽像素数。
 
 ## 用户曲线 `.dat`
 

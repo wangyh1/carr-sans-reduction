@@ -13,6 +13,7 @@ from scipy.optimize import least_squares
 from scipy.signal import peak_widths
 
 from sans_reduction.models import Scan
+from .preprocessing import prepare_calibration_data
 
 
 DEFAULT_BEAM_CENTER_SECTOR_COUNT = 36
@@ -48,6 +49,13 @@ class BeamCenterCalibrationResult:
     iteration_count: int
     converged: bool
     method: str = _CALIBRATION_METHOD
+    normalization_mode: str = "none"
+    sample_scale_factor: float = 1.0
+    empty_cell_scan_id: Optional[str] = None
+    empty_cell_source_file: Optional[str] = None
+    empty_cell_scale_factor: Optional[float] = None
+    mask_provided: bool = False
+    valid_pixel_count: Optional[int] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.source_scan_id, str):
@@ -134,6 +142,59 @@ class BeamCenterCalibrationResult:
             raise ValueError(
                 f"method must be {_CALIBRATION_METHOD!r}."
             )
+        normalization_mode = _as_normalization_mode(
+            self.normalization_mode
+        )
+        sample_scale_factor = _as_positive_float(
+            "sample_scale_factor",
+            self.sample_scale_factor,
+        )
+        if not isinstance(self.mask_provided, bool):
+            raise TypeError("mask_provided must be a boolean.")
+        total_pixel_count = math.prod(self.detector_shape)
+        valid_pixel_count = (
+            total_pixel_count
+            if self.valid_pixel_count is None
+            else _as_integer(
+                "valid_pixel_count",
+                self.valid_pixel_count,
+                minimum=1,
+                maximum=total_pixel_count,
+            )
+        )
+        empty_cell_scan_id = _as_optional_non_empty_string(
+            "empty_cell_scan_id",
+            self.empty_cell_scan_id,
+        )
+        empty_cell_source_file = _as_optional_string(
+            "empty_cell_source_file",
+            self.empty_cell_source_file,
+        )
+        if empty_cell_scan_id is None:
+            if empty_cell_source_file is not None:
+                raise ValueError(
+                    "empty_cell_source_file requires empty_cell_scan_id."
+                )
+            if self.empty_cell_scale_factor is not None:
+                raise ValueError(
+                    "empty_cell_scale_factor requires empty_cell_scan_id."
+                )
+            empty_cell_scale_factor = None
+        else:
+            if self.empty_cell_scale_factor is None:
+                raise ValueError(
+                    "empty_cell_scale_factor is required when an "
+                    "empty-cell scan was subtracted."
+                )
+            empty_cell_scale_factor = _as_positive_float(
+                "empty_cell_scale_factor",
+                self.empty_cell_scale_factor,
+            )
+        if not self.mask_provided and valid_pixel_count != total_pixel_count:
+            raise ValueError(
+                "valid_pixel_count must equal the detector pixel count "
+                "when no mask was provided."
+            )
         object.__setattr__(self, "source_scan_id", source_scan_id)
         object.__setattr__(self, "sector_count", sector_count)
         object.__setattr__(
@@ -142,16 +203,75 @@ class BeamCenterCalibrationResult:
             valid_sector_count,
         )
         object.__setattr__(self, "iteration_count", iteration_count)
+        object.__setattr__(
+            self,
+            "normalization_mode",
+            normalization_mode,
+        )
+        object.__setattr__(
+            self,
+            "sample_scale_factor",
+            sample_scale_factor,
+        )
+        object.__setattr__(
+            self,
+            "empty_cell_scan_id",
+            empty_cell_scan_id,
+        )
+        object.__setattr__(
+            self,
+            "empty_cell_source_file",
+            empty_cell_source_file,
+        )
+        object.__setattr__(
+            self,
+            "empty_cell_scale_factor",
+            empty_cell_scale_factor,
+        )
+        object.__setattr__(
+            self,
+            "valid_pixel_count",
+            valid_pixel_count,
+        )
 
     def to_mapping(self) -> dict:
         """Return a stable, YAML-safe calibration report."""
 
         return {
             "format": "carr-sans-beam-center-calibration",
-            "format_version": 1,
+            "format_version": 2,
             "source": {
                 "scan_id": self.source_scan_id,
                 "file": self.source_file,
+            },
+            "processing": {
+                "normalization": {
+                    "mode": self.normalization_mode,
+                    "sample_scale_factor": self.sample_scale_factor,
+                },
+                "background_subtraction": {
+                    "applied": self.empty_cell_scan_id is not None,
+                    "empty_cell": (
+                        None
+                        if self.empty_cell_scan_id is None
+                        else {
+                            "scan_id": self.empty_cell_scan_id,
+                            "file": self.empty_cell_source_file,
+                            "scale_factor": (
+                                self.empty_cell_scale_factor
+                            ),
+                        }
+                    ),
+                },
+                "mask": {
+                    "provided": self.mask_provided,
+                    "semantics": "true_is_valid",
+                    "valid_pixel_count": self.valid_pixel_count,
+                    "masked_pixel_count": (
+                        math.prod(self.detector_shape)
+                        - self.valid_pixel_count
+                    ),
+                },
             },
             "detector": {
                 "shape": list(self.detector_shape),
@@ -209,6 +329,9 @@ def calibrate_beam_center(
         *,
         pixel_size_x_mm: Real = 5.0,
         pixel_size_y_mm: Real = 5.0,
+        empty_cell_scattering: Optional[Scan] = None,
+        normalization_mode: str = "none",
+        valid_pixel_mask: Optional[np.ndarray] = None,
         initial_center: Optional[Sequence] = None,
         sector_count: int = DEFAULT_BEAM_CENTER_SECTOR_COUNT,
         ring_radius_range_mm: Optional[Sequence] = None,
@@ -220,9 +343,18 @@ def calibrate_beam_center(
     This calibration intentionally does not use wavelength, reference
     d-spacing, detector motor position, or sample-to-detector distance.  Those
     quantities belong to the lower-frequency distance-offset calibration.
+    When supplied, empty-cell data is independently normalized and subtracted
+    before fitting, and only pixels selected by ``valid_pixel_mask`` enter
+    ring detection or circle fitting.
     """
 
-    data = _as_calibration_data(scan)
+    prepared = prepare_calibration_data(
+        scan,
+        empty_cell_scattering=empty_cell_scattering,
+        normalization_mode=normalization_mode,
+        valid_pixel_mask=valid_pixel_mask,
+    )
+    data = prepared.intensity
     pixel_size_x = _as_positive_float(
         "pixel_size_x_mm",
         pixel_size_x_mm,
@@ -271,11 +403,18 @@ def calibrate_beam_center(
         & (x_pixel < width - border)
         & (y_pixel >= border)
         & (y_pixel < height - border)
+        & prepared.valid_pixel_mask
     )
-    clipped_data = _winsorize(data)
-    if np.ptp(clipped_data) <= (
+    if np.count_nonzero(interior_mask) < 64:
+        raise ValueError(
+            "valid_pixel_mask leaves too little detector area for "
+            "beam-centre calibration."
+        )
+    clipped_data = _winsorize(data, interior_mask)
+    valid_clipped_data = clipped_data[interior_mask]
+    if np.ptp(valid_clipped_data) <= (
         np.finfo(np.float64).eps
-        * max(1.0, float(np.max(np.abs(clipped_data))))
+        * max(1.0, float(np.max(np.abs(valid_clipped_data))))
     ):
         raise ValueError(
             "no statistically distinct diffraction ring was found in "
@@ -405,38 +544,16 @@ def calibrate_beam_center(
         angular_coverage_degree=angular_coverage,
         iteration_count=iteration_count,
         converged=converged,
+        normalization_mode=prepared.normalization_mode,
+        sample_scale_factor=prepared.sample_scale_factor,
+        empty_cell_scan_id=prepared.empty_cell_scan_id,
+        empty_cell_source_file=prepared.empty_cell_source_file,
+        empty_cell_scale_factor=prepared.empty_cell_scale_factor,
+        mask_provided=prepared.mask_provided,
+        valid_pixel_count=int(np.count_nonzero(
+            prepared.valid_pixel_mask
+        )),
     )
-
-
-def _as_calibration_data(scan: Scan) -> np.ndarray:
-    if not isinstance(scan, Scan):
-        raise TypeError("scan must be a Scan object.")
-    if not isinstance(scan.scan_id, str) or not scan.scan_id.strip():
-        raise ValueError("scan.scan_id must be a non-empty string.")
-    if not isinstance(scan.detector_data, np.ndarray):
-        raise TypeError("scan.detector_data must be a numpy array.")
-    scan.validate()
-    values = scan.detector_data
-    if values.size == 0:
-        raise ValueError("scan.detector_data must not be empty.")
-    if min(values.shape) < 16:
-        raise ValueError(
-            "scan.detector_data must be at least 16 by 16 pixels."
-        )
-    if not np.issubdtype(values.dtype, np.number) or np.issubdtype(
-            values.dtype,
-            np.complexfloating,
-    ):
-        raise TypeError(
-            "scan.detector_data must contain real numeric values."
-        )
-    result = np.asarray(values, dtype=np.float64).copy()
-    if not np.all(np.isfinite(result)):
-        raise ValueError(
-            "scan.detector_data must contain only finite values."
-        )
-    return result
-
 
 def _as_initial_center(
         value: Optional[Sequence],
@@ -504,8 +621,14 @@ def _as_ring_radius_range(
     return radius_min, radius_max
 
 
-def _winsorize(data: np.ndarray) -> np.ndarray:
-    lower, upper = np.percentile(data, [0.1, 99.9])
+def _winsorize(
+        data: np.ndarray,
+        valid_pixel_mask: np.ndarray,
+) -> np.ndarray:
+    lower, upper = np.percentile(
+        data[valid_pixel_mask],
+        [0.1, 99.9],
+    )
     if upper <= lower:
         return data.copy()
     return np.clip(data, lower, upper)
@@ -882,6 +1005,42 @@ def _as_finite_float(name: str, value: Real) -> float:
     if not math.isfinite(result):
         raise ValueError(f"{name} must be finite.")
     return result
+
+
+def _as_normalization_mode(value: str) -> str:
+    if not isinstance(value, str):
+        raise TypeError("normalization_mode must be a string.")
+    result = value.strip().casefold()
+    if result not in {"monitor", "time", "none"}:
+        raise ValueError(
+            "normalization_mode must be one of: monitor, none, time."
+        )
+    return result
+
+
+def _as_optional_non_empty_string(
+        name: str,
+        value: Optional[str],
+) -> Optional[str]:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise TypeError(f"{name} must be a string or None.")
+    result = value.strip()
+    if not result:
+        raise ValueError(f"{name} must not be empty.")
+    return result
+
+
+def _as_optional_string(
+        name: str,
+        value: Optional[str],
+) -> Optional[str]:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise TypeError(f"{name} must be a string or None.")
+    return value
 
 
 def _as_integer(

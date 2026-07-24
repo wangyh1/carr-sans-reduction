@@ -299,24 +299,35 @@ empty Cell counts ─→ independent normalization ─┘
 
 [`calibrate_beam_center()`](../src/sans_reduction/calibration/beam_center.py)
 是独立于归约和样探距偏移量标定的高频流程。它只接收探测器数据、像素尺寸
-及可选拟合初值，不接收波长、硬脂酸银晶面间距、电机位置或样探距。
+及可选拟合初值，不接收波长、硬脂酸银晶面间距、电机位置或样探距。它也
+可接收 `empty_cell_scattering`、`normalization_mode` 和
+`valid_pixel_mask`；不提供背景和 mask 时保持原有单扫描 API 行为。
 
 算法使用单个强衍射环：
 
-1. 在指定或自动物理半径范围内对全探测器径向积分，寻找最显著环峰；
-2. 将环分成默认 36 个方位扇区；
-3. 每个扇区从局部背景上方提取一个加权环中心点；
-4. 使用 `soft_l1` 稳健损失拟合物理坐标下的圆；
-5. 更新中心并重新寻峰，直至中心和半径收敛；
-6. 从扇区圆拟合残差计算中心统计标准误差和 RMSE。
+1. 按所选模式分别归一化标定扫描和可选空 Cell，再逐像素相减；
+2. 合并边界限制与 `valid_pixel_mask`，无效像素不进入后续统计；
+3. 在指定或自动物理半径范围内对有效像素径向积分，寻找最显著环峰；
+4. 将环分成默认 36 个方位扇区；
+5. 每个扇区从局部背景上方提取一个加权环中心点；
+6. 使用 `soft_l1` 稳健损失拟合物理坐标下的圆；
+7. 更新中心并重新寻峰，直至中心和半径收敛；
+8. 从扇区圆拟合残差计算中心统计标准误差和 RMSE。
 
 结果模型 `BeamCenterCalibrationResult` 保存中心、强环半径、FWHM、有效
-扇区覆盖率、峰信噪比和收敛状态。CLI：
+扇区覆盖率、峰信噪比和收敛状态。格式版本 2 的 YAML 报告还在
+`processing` 中保存归一化比例、背景数据源及 mask 像素计数。CLI：
 
 ```powershell
-sans-reduce calibrate-beam-center silver.txt --config config.yaml -o beam_center.yaml
+sans-reduce calibrate-beam-center silver.txt `
+  --config config.yaml `
+  --empty-cell empty_cell.txt `
+  --mask mask.yaml `
+  -o beam_center.yaml
 ```
 
+CLI 使用配置中的 `normalization_mode`；`subtract_empty_cell: true` 与
+`--empty-cell` 必须同时存在，开关关闭时提供背景文件也会被拒绝。
 YAML Writer 使用临时文件和原子替换，默认保护已有报告。输出中不包含
 `detector_distance_mm` 或 `detector_distance_offset_mm`，从数据契约上避免
 高频束流中心标定意外改变低频机械标定参数。
@@ -340,24 +351,28 @@ detector_distance_offset_mm
 
 当前前向探测器几何要求 `0 < two_theta < 90 degree`，不满足时立即拒绝标定。
 
-每个输入扫描先按固定束心构造物理半径图，对径向强度曲线去除慢变背景并
-定位最显著峰，再用“线性背景 + Gaussian 峰”的 `soft_l1` 稳健拟合求环
-半径、FWHM 和统计标准误差。波长、晶面间距、像素尺寸和电机位置的系统
-误差不包含在当前不确定度中。
+每个输入扫描先执行与束流中心标定相同的独立归一化、可选空 Cell 扣除和
+mask 过滤，再按固定束心构造物理半径图。随后对径向强度曲线去除残余慢变
+背景并定位最显著峰，再用“线性背景 + Gaussian 峰”的 `soft_l1` 稳健
+拟合求环半径、FWHM 和统计标准误差。此处的慢变背景拟合不能替代实验空
+Cell 扣除。波长、晶面间距、像素尺寸和电机位置的系统误差不包含在当前
+不确定度中。
 
 默认参考是硬脂酸银 `d = 48.68 Å` 的一阶环。CLI：
 
 ```powershell
 sans-reduce calibrate-detector-distance silver_500.txt `
   --config config.yaml `
+  --empty-cell empty_cell.txt `
+  --mask mask.yaml `
   --wavelength 5.0 `
   --beam-center 59.90 65.64 `
   -o detector_distance.yaml
 ```
 
 输出 `DetectorDistanceOffsetCalibrationResult` 报告保存数据源、固定束心、
-参考参数、环拟合质量、样探距、偏移和不确定度。Writer 默认保护已有文件，
-CLI 不直接修改所选配置；审核后将
+参考参数、环拟合质量、样探距、偏移、不确定度和处理 provenance。Writer
+默认保护已有文件，CLI 不直接修改所选配置；审核后将
 `calibration.detector_distance_offset_mm` 显式写入实际配置 YAML 顶层同名字段。
 
 ## 11. 测试
@@ -367,8 +382,8 @@ python -m pytest -q
 ```
 
 测试覆盖：统一配置与 mask 读取、数据模型、归一化、q-map、q 范围、径向平均、
-pipeline、单环束流中心拟合、固定束心样探距偏移拟合、YAML/HDF5 Writer、
-CLI 路径命名、覆盖保护和日志。
+pipeline、带背景扣除和 mask 的单环束流中心拟合、固定束心样探距偏移拟合、
+YAML/HDF5 Writer、CLI 路径命名、覆盖保护和日志。
 
 关键文件：
 

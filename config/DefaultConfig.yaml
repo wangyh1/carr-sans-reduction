@@ -6,19 +6,20 @@ pixel_size_x_mm: 5.0
 pixel_size_y_mm: 5.0
 
 # 定义：实际样探距减去 scan.motor_positions[0]。
-detector_distance_offset_mm: 689.0
+detector_distance_offset_mm: 688.0
 
 # 可选的 q 范围手动上下限。auto 表示使用根据 q-map 计算的探测器覆盖范围。
 # 自动范围会考虑通过 --mask 显式提供的有效像素矩阵。
 q_min_inv_angstrom: auto
 q_max_inv_angstrom: auto
 
-# 可选的规约设置及其示例值。
+# 规约和仪器标定共用的归一化模式，以及规约专用的 q 分箱设置。
 q_bin_count: 128
 q_binning: log
 normalization_mode: monitor
 
-# 空 Cell 扣除已实现；其余校正开关仍为预留接口。
+# 空 Cell 扣除同时适用于规约、束流中心标定和样探距标定；
+# 启用后，相应命令必须显式提供 --empty-cell。其余校正开关仍为预留接口。
 subtract_empty_cell: true
 subtract_blocked_beam: false
 subtract_dark_current: false

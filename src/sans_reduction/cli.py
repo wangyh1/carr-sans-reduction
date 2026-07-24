@@ -6,6 +6,8 @@ from pathlib import Path
 import sys
 from typing import Optional, Sequence
 
+import numpy as np
+
 from sans_reduction.calibration import (
     DEFAULT_BEAM_CENTER_SECTOR_COUNT,
     SILVER_STEARATE_D_SPACING_ANGSTROM,
@@ -144,6 +146,21 @@ def build_parser() -> argparse.ArgumentParser:
         help="Silver-stearate ASCII scattering data file",
     )
     center_parser.add_argument(
+        "--empty-cell",
+        type=Path,
+        default=None,
+        help=(
+            "Empty-cell/background ASCII raw data file; requires "
+            "subtract_empty_cell: true in the calibration config"
+        ),
+    )
+    center_parser.add_argument(
+        "--mask",
+        type=Path,
+        default=None,
+        help="Versioned YAML detector-mask definition",
+    )
+    center_parser.add_argument(
         "-c",
         "--config",
         type=Path,
@@ -199,6 +216,21 @@ def build_parser() -> argparse.ArgumentParser:
         "input",
         type=Path,
         help="Silver-stearate ASCII scattering data file",
+    )
+    distance_parser.add_argument(
+        "--empty-cell",
+        type=Path,
+        default=None,
+        help=(
+            "Empty-cell/background ASCII raw data file; requires "
+            "subtract_empty_cell: true in the calibration config"
+        ),
+    )
+    distance_parser.add_argument(
+        "--mask",
+        type=Path,
+        default=None,
+        help="Versioned YAML detector-mask definition",
     )
     distance_parser.add_argument(
         "--wavelength",
@@ -420,11 +452,23 @@ def calibrate_beam_center_command(args: argparse.Namespace) -> None:
         raise ValueError(
             f"Configuration is missing: {names}."
         )
+    (
+        empty_cell_scan,
+        valid_pixel_mask,
+        normalization_mode,
+    ) = _load_calibration_corrections(
+        args,
+        scan=scan,
+        config_values=config_values,
+    )
 
     result = calibrate_beam_center(
         scan,
         pixel_size_x_mm=config_values["pixel_size_x_mm"],
         pixel_size_y_mm=config_values["pixel_size_y_mm"],
+        empty_cell_scattering=empty_cell_scan,
+        normalization_mode=normalization_mode,
+        valid_pixel_mask=valid_pixel_mask,
         initial_center=args.initial_center,
         sector_count=args.sectors,
         ring_radius_range_mm=args.ring_radius_range_mm,
@@ -486,6 +530,15 @@ def calibrate_detector_distance_command(
         raise ValueError(
             f"Configuration is missing: {names}."
         )
+    (
+        empty_cell_scan,
+        valid_pixel_mask,
+        normalization_mode,
+    ) = _load_calibration_corrections(
+        args,
+        scan=scan,
+        config_values=config_values,
+    )
 
     result = calibrate_detector_distance_offset(
         scan,
@@ -493,6 +546,9 @@ def calibrate_detector_distance_command(
         wavelength_angstrom=args.wavelength,
         pixel_size_x_mm=config_values["pixel_size_x_mm"],
         pixel_size_y_mm=config_values["pixel_size_y_mm"],
+        empty_cell_scattering=empty_cell_scan,
+        normalization_mode=normalization_mode,
+        valid_pixel_mask=valid_pixel_mask,
         reference_d_spacing_angstrom=args.d_spacing,
         ring_order=args.ring_order,
         ring_radius_range_mm=args.ring_radius_range_mm,
@@ -522,6 +578,76 @@ def calibrate_detector_distance_command(
             "output=%s",
             args.output,
         )
+
+
+def _load_calibration_corrections(
+        args: argparse.Namespace,
+        *,
+        scan: Scan,
+        config_values: dict,
+) -> tuple[Optional[Scan], Optional[np.ndarray], str]:
+    """Load and validate shared background/mask calibration inputs."""
+
+    subtract_empty_cell = config_values.get(
+        "subtract_empty_cell",
+        False,
+    )
+    if not isinstance(subtract_empty_cell, bool):
+        raise TypeError(
+            "subtract_empty_cell in the configuration must be a boolean."
+        )
+    if subtract_empty_cell and args.empty_cell is None:
+        raise ValueError(
+            "--empty-cell is required when subtract_empty_cell is enabled."
+        )
+    if not subtract_empty_cell and args.empty_cell is not None:
+        raise ValueError(
+            "--empty-cell was provided but subtract_empty_cell is disabled."
+        )
+
+    empty_cell_scan = (
+        None
+        if args.empty_cell is None
+        else read_ascii_scan(args.empty_cell)
+    )
+    if empty_cell_scan is not None:
+        logger.info(
+            "Calibration background loaded: id=%s detector_shape=%s "
+            "count_time_s=%s monitor_counts=%s",
+            empty_cell_scan.scan_id,
+            empty_cell_scan.detector_shape,
+            empty_cell_scan.count_time,
+            empty_cell_scan.monitor_counts,
+        )
+
+    mask_definition = (
+        None
+        if args.mask is None
+        else read_mask_definition(args.mask)
+    )
+    valid_pixel_mask = (
+        None
+        if mask_definition is None
+        else compile_valid_pixel_mask(
+            mask_definition,
+            detector_shape=scan.detector_shape,
+        )
+    )
+    if valid_pixel_mask is not None:
+        valid_pixel_count = int(np.count_nonzero(valid_pixel_mask))
+        logger.info(
+            "Calibration mask loaded: detector_shape=%s valid_pixels=%d "
+            "masked_pixels=%d",
+            valid_pixel_mask.shape,
+            valid_pixel_count,
+            valid_pixel_mask.size - valid_pixel_count,
+        )
+
+    normalization_mode = config_values.get(
+        "normalization_mode",
+        "monitor",
+    )
+    return empty_cell_scan, valid_pixel_mask, normalization_mode
 
 
 def _resolve_output_paths(

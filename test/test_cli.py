@@ -162,6 +162,30 @@ def write_single_pixel_mask(path, *, shape=(4, 4)):
     return path
 
 
+def write_uniform_scan(
+        path,
+        *,
+        shape,
+        value=10,
+        motor_position=500,
+):
+    matrix_lines = [
+        ",".join([str(value)] * shape[1])
+        for _ in range(shape[0])
+    ]
+    path.write_text(
+        "\n".join([
+            f"# motor positions = {motor_position},0",
+            "# count time = 3600",
+            "# monitor counts = 1000000",
+            "################",
+            *matrix_lines,
+        ]),
+        encoding="utf-8",
+    )
+    return path
+
+
 def test_reduce_parser_requires_explicit_config(tmp_path):
     parser = build_parser()
     with pytest.raises(SystemExit):
@@ -678,6 +702,56 @@ def test_beam_center_command_writes_yaml_report(tmp_path):
     )
 
 
+def test_beam_center_command_applies_background_and_mask(
+        tmp_path,
+        capsys,
+):
+    input_path, config_path, expected_center = (
+        make_beam_center_calibration_files(tmp_path)
+    )
+    empty_cell_path = write_uniform_scan(
+        tmp_path / "empty_cell.txt",
+        shape=(96, 96),
+    )
+    mask_path = write_single_pixel_mask(
+        tmp_path / "mask.yaml",
+        shape=(96, 96),
+    )
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8")
+        + "normalization_mode: none\n"
+        + "subtract_empty_cell: true\n",
+        encoding="utf-8",
+    )
+
+    exit_code = main([
+        "calibrate-beam-center",
+        str(input_path),
+        "--config",
+        str(config_path),
+        "--empty-cell",
+        str(empty_cell_path),
+        "--mask",
+        str(mask_path),
+    ])
+
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    report = yaml.safe_load(captured.out)
+    assert report["format_version"] == 2
+    assert report["beam_center"]["x_pixel"] == pytest.approx(
+        expected_center[0],
+        abs=0.15,
+    )
+    processing = report["processing"]
+    assert processing["background_subtraction"]["applied"] is True
+    assert processing["background_subtraction"]["empty_cell"][
+        "scan_id"
+    ] == "empty_cell"
+    assert processing["mask"]["provided"] is True
+    assert processing["mask"]["masked_pixel_count"] == 1
+
+
 def test_detector_distance_command_prints_single_scan_yaml(
         tmp_path,
         capsys,
@@ -746,6 +820,62 @@ def test_detector_distance_command_writes_yaml_report(tmp_path):
         == "carr-sans-detector-distance-offset-calibration"
     )
     assert report["method"] == "fixed_center_single_ring_distance_fit"
+
+
+def test_detector_distance_command_applies_background_and_mask(
+        tmp_path,
+        capsys,
+):
+    (
+        input_path,
+        config_path,
+        center,
+        wavelength,
+        expected_offset,
+    ) = make_detector_distance_calibration_files(tmp_path)
+    empty_cell_path = write_uniform_scan(
+        tmp_path / "empty_cell.txt",
+        shape=(96, 96),
+        motor_position=300,
+    )
+    mask_path = write_single_pixel_mask(
+        tmp_path / "mask.yaml",
+        shape=(96, 96),
+    )
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8")
+        + "normalization_mode: none\n"
+        + "subtract_empty_cell: true\n",
+        encoding="utf-8",
+    )
+
+    exit_code = main([
+        "calibrate-detector-distance",
+        str(input_path),
+        "--wavelength",
+        str(wavelength),
+        "--beam-center",
+        str(center[0]),
+        str(center[1]),
+        "--config",
+        str(config_path),
+        "--empty-cell",
+        str(empty_cell_path),
+        "--mask",
+        str(mask_path),
+    ])
+
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    report = yaml.safe_load(captured.out)
+    assert report["format_version"] == 2
+    assert report["calibration"]["detector_distance_offset_mm"] == (
+        pytest.approx(expected_offset, abs=1.0)
+    )
+    processing = report["processing"]
+    assert processing["background_subtraction"]["applied"] is True
+    assert processing["mask"]["provided"] is True
+    assert processing["mask"]["masked_pixel_count"] == 1
 
 
 def test_verbose_file_log_contains_all_library_stage_details(tmp_path):

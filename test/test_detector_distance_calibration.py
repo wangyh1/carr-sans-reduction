@@ -80,6 +80,79 @@ def test_single_scan_recovers_detector_distance_offset():
     assert result.source_scan_id == scan.scan_id
 
 
+def test_distance_calibration_applies_normalized_background_and_mask():
+    center = (63.4, 65.1)
+    expected_offset = 1000.0
+    baseline_scan = make_distance_ring_scan(
+        distance_offset_mm=expected_offset,
+        center=center,
+    )
+    background = np.linspace(
+        5.0,
+        55.0,
+        baseline_scan.detector_data.size,
+    ).reshape(baseline_scan.detector_shape)
+    sample_scan = Scan(
+        scan_id="silver_with_background",
+        source_file="silver_with_background.txt",
+        motor_positions=baseline_scan.motor_positions,
+        count_time=1800,
+        detector_data=0.5 * (
+            baseline_scan.detector_data + background
+        ),
+    )
+    empty_cell_scan = Scan(
+        scan_id="empty_cell",
+        source_file="empty_cell.txt",
+        count_time=3600,
+        detector_data=background,
+    )
+    valid_pixel_mask = np.ones(
+        baseline_scan.detector_shape,
+        dtype=np.bool_,
+    )
+    valid_pixel_mask[:, 20] = False
+    sample_scan.detector_data[:, 20] = 1.0e12
+
+    result = calibrate_detector_distance_offset(
+        sample_scan,
+        beam_center=center,
+        wavelength_angstrom=5.0,
+        empty_cell_scattering=empty_cell_scan,
+        normalization_mode="time",
+        valid_pixel_mask=valid_pixel_mask,
+    )
+
+    assert result.detector_distance_offset_mm == pytest.approx(
+        expected_offset,
+        abs=0.5,
+    )
+    assert result.normalization_mode == "time"
+    assert result.sample_scale_factor == pytest.approx(2.0)
+    assert result.empty_cell_scan_id == "empty_cell"
+    assert result.empty_cell_scale_factor == pytest.approx(1.0)
+    assert result.mask_provided is True
+    assert result.valid_pixel_count == 128 * 127
+    processing = result.to_mapping()["processing"]
+    assert processing["background_subtraction"]["applied"] is True
+    assert processing["mask"]["masked_pixel_count"] == 128
+
+
+def test_distance_calibration_rejects_background_shape_mismatch():
+    empty_cell_scan = Scan(
+        scan_id="empty_cell",
+        detector_data=np.ones((64, 64)),
+    )
+
+    with pytest.raises(ValueError, match="detector shapes must match"):
+        calibrate_detector_distance_offset(
+            make_distance_ring_scan(),
+            beam_center=(63.4, 65.1),
+            wavelength_angstrom=5.0,
+            empty_cell_scattering=empty_cell_scan,
+        )
+
+
 def test_distance_calibration_rejects_multiple_scans():
     scans = [
         make_distance_ring_scan(motor_position_mm=500),
