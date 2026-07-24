@@ -2,7 +2,9 @@
 
 将 CARR 堆 SANS 谱仪产生的 ASCII 原始探测器数据规约为一维 `I(q)` 曲线，并同时保存可追溯的开发快照。
 
-当前版本已经走通空 Cell 扣除、无 mask、无其他科学校正、无绝对强度标定的简化流程。结果适合开发验证，尚不能直接作为正式实验结论或发表数据。
+当前版本已经走通有效像素 mask、空 Cell 扣除、无其他科学校正、无绝对
+强度标定的简化流程。结果适合开发验证，尚不能直接作为正式实验结论或
+发表数据。
 
 ## 当前流程
 
@@ -12,8 +14,9 @@
 空 Cell ASCII ───→ 原始计数及泊松方差 ─→ 独立归一化 ─┘
   → YAML 配置解析
   → q-map
-  → 自动 q 范围及手动边界解析
-  → 无权径向平均
+  → 可选有效像素 mask
+  → mask 后的自动 q 范围及手动边界解析
+  → mask 后的无权径向平均
   → ReductionResult
        ├─ output/<scan_id>.dat
        └─ output/snapshots/<scan_id>.h5
@@ -29,11 +32,12 @@
 - 独立归一化后的空 Cell/背景扣除及方差传播；
 - 基于单个强衍射环的束流中心标定；
 - 使用该探测器位置对应束心的单扫描样探距电机偏移标定；
-- 无 mask 径向平均；
+- 版本化 YAML mask 解析、有效像素编译及 mask 后的径向平均；
 - 完整 `ReductionResult` 及双结果输出；
 - `reduce` CLI 与分级日志。
 
-尚未实现：mask、暗计数、灵敏度、立体角、透射率、样品厚度、blocked beam 扣除以及绝对强度标定。相关配置一旦启用会明确失败，不会被静默忽略。
+尚未实现：暗计数、灵敏度、立体角、透射率、样品厚度、blocked beam
+扣除以及绝对强度标定。相关配置一旦启用会明确失败，不会被静默忽略。
 
 ## 安装
 
@@ -77,6 +81,7 @@ output/snapshots/sample.h5
 - `-o, --output-dir DIR`：修改输出根目录；
 - `--beam-center X Y`：临时指定束流中心；省略时使用探测器几何中心；
 - `--empty-cell FILE`：提供空 Cell/背景 ASCII；同时需要在 YAML 中启用 `subtract_empty_cell`；
+- `--mask FILE`：提供二维有效像素 mask；`1` 表示参与规约，`0` 表示屏蔽；
 - `--overwrite`：同时允许替换同一 ID 的 `.dat` 与 `.h5`；
 - `-v`：DEBUG 日志，必须放在 `reduce` 子命令之前；
 - `--log-file FILE`：追加保存 UTF-8 日志，同样是全局参数。
@@ -87,9 +92,35 @@ output/snapshots/sample.h5
 sans-reduce -v --log-file logs/reduce.log reduce data/sample.txt `
   --config config/DefaultConfig.yaml `
   --wavelength 6.0 `
+  --mask config/mask.yaml `
   --output-dir output `
   --overwrite
 ```
+
+mask 文件是版本化 YAML，使用命名的 `rectangle` 和 `edge` 区域描述需要
+屏蔽的像素。矩形采用包含端点的 `(x, y)` 像素坐标，`detector_shape`
+顺序为 `[rows, columns]`，并且必须与样品探测器矩阵完全一致。仓库中的
+[`config/mask.yaml`](config/mask.yaml) 是当前 128×128 探测器 mask。
+省略 `--mask` 时所有像素均有效。
+
+```yaml
+format: carr-sans-mask
+version: 1
+detector_shape: [128, 128]
+regions:
+  - name: bad-column
+    type: rectangle
+    enabled: true
+    x_range: [112, 112]
+    y_range: [47, 95]
+  - name: detector-edge
+    type: edge
+    enabled: true
+    width_pixels: 2
+```
+
+当前 schema 支持 `rectangle` 和 `edge`。未知字段、重复键、重复区域名、
+越界坐标和不匹配的探测器尺寸都会被拒绝，不会自动裁剪。
 
 空 Cell 扣除需要先在所选配置 YAML 中设置：
 
@@ -178,10 +209,10 @@ Q                   I(Q)                Sigma I(Q)
 开发快照默认位于 `output/snapshots/`，用于归档和复现。主要内容包括：
 
 - 样品及可选空 Cell `Scan` 的全部字段和原始探测器矩阵；
-- 原始 ASCII 和所选配置 YAML 的原文、路径、大小和 SHA-256；
+- 原始 ASCII、所选配置 YAML 和可选 mask 的原文、路径、大小和 SHA-256；
 - 完整解析后的 `ReductionConfig`；
 - 原始计数、原始方差、样品与空 Cell 的归一化结果，以及扣除后的二维强度和方差；
-- q-map、解析后的 q 范围、q bin edges；
+- 有效像素矩阵、q-map、解析后的 q 范围、q bin edges；
 - 最终 q、I、dI、`n_pixels`；
 - 规约完成时间、CLI 参数、软件版本和完整 provenance；
 - 空 Cell/背景扣除状态和 blocked beam 预留接口状态。
@@ -229,20 +260,33 @@ detector_distance_mm
 ```python
 from sans_reduction.io import (
     read_ascii_scan,
+    read_mask_definition,
     read_reduction_config,
     write_iq_curve,
     write_reduction_snapshot,
 )
-from sans_reduction.reduction import ReductionInputs, reduce_scan
+from sans_reduction.reduction import (
+    ReductionInputs,
+    compile_valid_pixel_mask,
+    reduce_scan,
+)
 
 scan = read_ascii_scan("data/sample.txt")
+mask_definition = read_mask_definition("config/mask.yaml")
+valid_pixel_mask = compile_valid_pixel_mask(
+    mask_definition,
+    detector_shape=scan.detector_shape,
+)
 config = read_reduction_config(
     "config/DefaultConfig.yaml",
     scan=scan,
     wavelength_angstrom=6.0,
 )
 result = reduce_scan(
-    ReductionInputs(sample_scattering=scan),
+    ReductionInputs(
+        sample_scattering=scan,
+        valid_pixel_mask=valid_pixel_mask,
+    ),
     config,
 )
 
@@ -252,10 +296,16 @@ write_reduction_snapshot(
     "output/snapshots/sample.h5",
     raw_input_path="data/sample.txt",
     config_path="config/DefaultConfig.yaml",
+    mask_input_path="config/mask.yaml",
+    mask_definition=mask_definition,
 )
 ```
 
-`empty_cell_scattering` 就是背景，不存在另一套独立“背景”输入。启用 `subtract_empty_cell` 时必须提供该输入；样品和空 Cell 会分别归一化，再逐像素相减并传播独立泊松方差。`blocked_beam` 仍是未实现的预留接口。
+`valid_pixel_mask` 中 `True` 表示有效像素。它只限制 q 覆盖和径向平均，
+不会把原始、归一化或扣除后的二维数组改成零或 `NaN`。
+`empty_cell_scattering` 就是背景，不存在另一套独立“背景”输入。启用
+`subtract_empty_cell` 时必须提供该输入；样品和空 Cell 会分别归一化，再
+逐像素相减并传播独立泊松方差。`blocked_beam` 仍是未实现的预留接口。
 
 更详细的数据契约与 HDF5 结构见 [`docs/developer-guide.md`](docs/developer-guide.md)。
 

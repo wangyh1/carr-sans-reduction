@@ -1,4 +1,4 @@
-"""Unit tests for unmasked, uncorrected radial averaging."""
+"""Unit tests for optionally masked, uncorrected radial averaging."""
 
 import numpy as np
 import pytest
@@ -89,6 +89,24 @@ def test_pixels_outside_manual_range_are_excluded():
     assert curve.q[0] == pytest.approx(0.25)
     assert curve.intensity[0] == pytest.approx(25.0)
     assert curve.n_pixels[0] == 2
+
+
+def test_valid_pixel_mask_excludes_pixels_from_statistics():
+    mask = np.array([
+        [True, False],
+        [True, True],
+    ])
+
+    curve = make_curve(valid_pixel_mask=mask)
+
+    np.testing.assert_allclose(curve.q, [0.1, 0.35])
+    np.testing.assert_allclose(curve.intensity, [10.0, 35.0])
+    np.testing.assert_allclose(curve.uncertainty, [1.0, 2.5])
+    np.testing.assert_array_equal(curve.n_pixels, [1, 2])
+    details = curve.metadata["radial_average"]
+    assert details["mask_applied"] is True
+    assert details["valid_pixel_count"] == 3
+    assert details["masked_pixel_count"] == 1
 
 
 def test_empty_bins_are_omitted_and_reported_in_metadata():
@@ -211,6 +229,21 @@ def test_inputs_are_not_modified_and_result_arrays_are_read_only():
         np.testing.assert_array_equal(values, original)
     assert curve.q.flags.writeable is False
     assert curve.intensity.flags.writeable is False
+
+
+@pytest.mark.parametrize(
+    ("mask", "error_type", "message"),
+    [
+        ([[True, True], [True, True]], TypeError, "numpy array"),
+        (np.ones(4, dtype=bool), ValueError, "two-dimensional"),
+        (np.ones((1, 4), dtype=bool), ValueError, "same shape"),
+        (np.ones((2, 2), dtype=np.uint8), TypeError, "boolean"),
+        (np.zeros((2, 2), dtype=bool), ValueError, "no detector pixels"),
+    ],
+)
+def test_invalid_valid_pixel_masks_are_rejected(mask, error_type, message):
+    with pytest.raises(error_type, match=message):
+        make_curve(valid_pixel_mask=mask)
 
 
 @pytest.mark.parametrize(

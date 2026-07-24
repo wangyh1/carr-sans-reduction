@@ -18,13 +18,14 @@ def radial_average(
         *,
         source_scan_id: str,
         intensity_unit: str,
+        valid_pixel_mask: Optional[np.ndarray] = None,
         relative_scale_uncertainty: float = 0.0,
         scale_uncertainty_components: Optional[
             Mapping[str, Sequence]
         ] = None,
         metadata: Optional[Mapping[str, Any]] = None,
 ) -> IqCurve:
-    """Calculate an unweighted radial average without masks or corrections.
+    """Calculate an optionally masked, unweighted radial average.
 
     Pixel intensity is averaged arithmetically in each q bin.  Independent
     pixel variances are propagated through that mean.  A shared relative scale
@@ -55,6 +56,10 @@ def radial_average(
         raise ValueError("q_map values must be non-negative.")
 
     edges = _as_q_bin_edges(q_bin_edges)
+    working_mask = _as_valid_pixel_mask(
+        valid_pixel_mask,
+        working_intensity.shape,
+    )
     scale_uncertainty = _as_non_negative_finite_real(
         "relative_scale_uncertainty",
         relative_scale_uncertainty,
@@ -69,7 +74,12 @@ def radial_average(
     flat_variance = working_variance.ravel()
     flat_q = working_q_map.ravel()
 
-    in_range = (flat_q >= edges[0]) & (flat_q <= edges[-1])
+    flat_mask = working_mask.ravel()
+    in_range = (
+        flat_mask
+        & (flat_q >= edges[0])
+        & (flat_q <= edges[-1])
+    )
     if not np.any(in_range):
         raise ValueError(
             "q-bin range contains no detector pixels."
@@ -162,9 +172,13 @@ def radial_average(
             )
 
     output_bin_count = int(np.count_nonzero(nonempty))
+    valid_pixel_count = int(np.count_nonzero(working_mask))
+    masked_pixel_count = int(working_mask.size - valid_pixel_count)
     result_metadata["radial_average"] = {
         "method": "unweighted_mean",
-        "mask_applied": False,
+        "mask_applied": masked_pixel_count > 0,
+        "valid_pixel_count": valid_pixel_count,
+        "masked_pixel_count": masked_pixel_count,
         "corrections_applied": False,
         "absolute_scaled": False,
         "requested_q_bin_count": bin_count,
@@ -213,6 +227,31 @@ def _as_detector_array(name: str, values: np.ndarray) -> np.ndarray:
     if not np.all(np.isfinite(array)):
         raise ValueError(f"{name} must contain only finite values.")
     return array
+
+
+def _as_valid_pixel_mask(
+        values: Optional[np.ndarray],
+        detector_shape: tuple,
+) -> np.ndarray:
+    """Return a detached mask where ``True`` means a usable pixel."""
+
+    if values is None:
+        return np.ones(detector_shape, dtype=np.bool_)
+    if not isinstance(values, np.ndarray):
+        raise TypeError("valid_pixel_mask must be a numpy array or None.")
+    if values.ndim != 2:
+        raise ValueError(
+            "valid_pixel_mask must be a two-dimensional array."
+        )
+    if values.shape != detector_shape:
+        raise ValueError(
+            "valid_pixel_mask must have the same shape as intensity."
+        )
+    if values.dtype != np.bool_:
+        raise TypeError(
+            "valid_pixel_mask must contain boolean values."
+        )
+    return values.copy()
 
 
 def _as_q_bin_edges(values: np.ndarray) -> np.ndarray:

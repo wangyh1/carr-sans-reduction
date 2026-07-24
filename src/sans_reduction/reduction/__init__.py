@@ -1,6 +1,11 @@
 """Core configuration and algorithms for SANS reduction."""
 
 from .config import ReductionConfig
+from .mask import (
+    MaskDefinition,
+    MaskRegion,
+    compile_valid_pixel_mask,
+)
 from .reference_subtraction import (
     EmptyCellSubtractionResult,
     subtract_empty_cell,
@@ -19,6 +24,8 @@ from .result import ReductionInputs, ReductionResult, ScanSnapshot
 
 __all__ = [
     "MONITOR_REFERENCE_COUNTS",
+    "MaskDefinition",
+    "MaskRegion",
     "EmptyCellSubtractionResult",
     "NormalizationResult",
     "ReductionConfig",
@@ -29,6 +36,7 @@ __all__ = [
     "ScanSnapshot",
     "TIME_REFERENCE_SECONDS",
     "calculate_q_map",
+    "compile_valid_pixel_mask",
     "create_q_bin_edges",
     "normalize_detector_data",
     "radial_average",

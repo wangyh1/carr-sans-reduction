@@ -14,6 +14,8 @@ from sans_reduction.io import (
 )
 from sans_reduction.models import Scan
 from sans_reduction.reduction import (
+    MaskDefinition,
+    MaskRegion,
     ReductionConfig,
     ReductionInputs,
     reduce_scan,
@@ -144,6 +146,10 @@ def test_snapshot_contains_inputs_config_intermediates_result_and_provenance(
             "configuration/resolved_reduction_config_json",
         )
         assert resolved_config["wavelength_angstrom"] == 6.0
+        assert read_json_dataset(
+            archive,
+            "configuration/resolved_mask_definition_json",
+        ) is None
         np.testing.assert_allclose(
             archive["intermediate/raw_counts"][:], result.raw_counts
         )
@@ -166,6 +172,13 @@ def test_snapshot_contains_inputs_config_intermediates_result_and_provenance(
             archive["intermediate/reduced_variance"][:],
             result.reduced_variance,
         )
+        np.testing.assert_array_equal(
+            archive["intermediate/valid_pixel_mask"][:],
+            result.valid_pixel_mask,
+        )
+        assert archive["intermediate/valid_pixel_mask"].attrs[
+            "semantics"
+        ] == "true_is_valid"
         np.testing.assert_allclose(
             archive["intermediate/q_map"][:], result.q_map
         )
@@ -246,6 +259,81 @@ def test_snapshot_archives_applied_empty_cell_subtraction(tmp_path):
         ] == "applied"
 
 
+def test_snapshot_archives_mask_source_and_resolved_matrix(tmp_path):
+    mask_definition = MaskDefinition(
+        detector_shape=(4, 4),
+        regions=(
+            MaskRegion(
+                name="top-left",
+                type="rectangle",
+                x_range=(0, 0),
+                y_range=(0, 0),
+            ),
+        ),
+    )
+    valid_pixel_mask = np.ones((4, 4), dtype=bool)
+    valid_pixel_mask[0, 0] = False
+    scan = Scan(
+        scan_id="masked",
+        motor_positions=(500, 0),
+        count_time=1,
+        monitor_counts=1,
+        detector_data=np.ones((4, 4), dtype=np.int64),
+    )
+    config = ReductionConfig(
+        wavelength_angstrom=6.0,
+        detector_distance_mm=1_500.0,
+        beam_center_x_pixel=1.5,
+        beam_center_y_pixel=1.5,
+        q_bin_count=2,
+        q_binning="linear",
+        normalization_mode="none",
+    )
+    result = reduce_scan(
+        ReductionInputs(
+            scan,
+            valid_pixel_mask=valid_pixel_mask,
+        ),
+        config,
+    )
+    mask_path = tmp_path / "mask.yaml"
+    mask_path.write_text(
+        "format: carr-sans-mask\n"
+        "version: 1\n"
+        "detector_shape: [4, 4]\n"
+        "regions:\n"
+        "  - name: top-left\n"
+        "    type: rectangle\n"
+        "    x_range: [0, 0]\n"
+        "    y_range: [0, 0]\n",
+        encoding="utf-8",
+    )
+    output_path = tmp_path / "masked.h5"
+
+    write_reduction_snapshot(
+        result,
+        output_path,
+        mask_input_path=mask_path,
+        mask_definition=mask_definition,
+    )
+
+    with h5py.File(output_path, "r") as archive:
+        document = archive["inputs/source_documents/mask"]
+        assert document.attrs["provided"]
+        assert document["text"].asstr()[()] == (
+            mask_path.read_bytes().decode("utf-8")
+        )
+        np.testing.assert_array_equal(
+            archive["intermediate/valid_pixel_mask"][:],
+            valid_pixel_mask,
+        )
+        resolved_mask = read_json_dataset(
+            archive,
+            "configuration/resolved_mask_definition_json",
+        )
+        assert resolved_mask == mask_definition.to_dict()
+
+
 def test_snapshot_allows_omitted_source_documents_for_library_use(tmp_path):
     output_path = tmp_path / "sample.h5"
     write_reduction_snapshot(make_result(), output_path)
@@ -276,4 +364,21 @@ def test_snapshot_validates_result_path_and_source_files(tmp_path):
             result,
             tmp_path / "sample.h5",
             raw_input_path=tmp_path / "missing.txt",
+        )
+    mismatched_definition = MaskDefinition(
+        detector_shape=(4, 4),
+        regions=(
+            MaskRegion(
+                name="top-left",
+                type="rectangle",
+                x_range=(0, 0),
+                y_range=(0, 0),
+            ),
+        ),
+    )
+    with pytest.raises(ValueError, match="does not match"):
+        write_reduction_snapshot(
+            result,
+            tmp_path / "sample.h5",
+            mask_definition=mismatched_definition,
         )

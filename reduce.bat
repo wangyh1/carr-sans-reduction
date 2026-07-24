@@ -19,13 +19,28 @@ if "%~2"=="" goto :usage
 if "%~3"=="" goto :usage
 
 set "OVERWRITE_ARG="
-if /I "%~4"=="--overwrite" set "OVERWRITE_ARG=--overwrite"
+set "MASK_PATH="
+if /I "%~4"=="--overwrite" (
+    set "OVERWRITE_ARG=--overwrite"
+) else (
+    set "MASK_PATH=%~4"
+)
+if /I "%~5"=="--overwrite" set "OVERWRITE_ARG=--overwrite"
 
-"%PYTHON%" -m sans_reduction.cli reduce "%~1" ^
-    --config "%~2" ^
-    --wavelength "%~3" ^
-    --output-dir "%OUTPUT%" ^
-    %OVERWRITE_ARG%
+if defined MASK_PATH (
+    "%PYTHON%" -m sans_reduction.cli reduce "%~1" ^
+        --config "%~2" ^
+        --wavelength "%~3" ^
+        --mask "%MASK_PATH%" ^
+        --output-dir "%OUTPUT%" ^
+        %OVERWRITE_ARG%
+) else (
+    "%PYTHON%" -m sans_reduction.cli reduce "%~1" ^
+        --config "%~2" ^
+        --wavelength "%~3" ^
+        --output-dir "%OUTPUT%" ^
+        %OVERWRITE_ARG%
+)
 
 set "EXIT_CODE=%ERRORLEVEL%"
 
@@ -44,4 +59,5 @@ exit /b %EXIT_CODE%
     echo Usage:
     echo   %~nx0 "path\to\sample.txt" "path\to\config.yaml" WAVELENGTH_ANGSTROM
     echo   %~nx0 "path\to\sample.txt" "path\to\config.yaml" WAVELENGTH_ANGSTROM --overwrite
+    echo   %~nx0 "path\to\sample.txt" "path\to\config.yaml" WAVELENGTH_ANGSTROM "path\to\mask.yaml" [--overwrite]
     exit /b 2

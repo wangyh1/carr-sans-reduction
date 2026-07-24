@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 
 _BEIJING_TIMEZONE = timezone(timedelta(hours=8))
 
-SIMPLIFIED_PIPELINE_VERSION = 2
+SIMPLIFIED_PIPELINE_VERSION = 3
 
 _UNSUPPORTED_CORRECTION_FLAGS = (
     "subtract_blocked_beam",
@@ -51,18 +51,25 @@ def reduce_scan(
     This entry point initializes independent pixel variance with the raw
     non-negative counts (a Poisson model), applies the configured
     monitor/time/none normalization, calculates the detector q-map, resolves
-    q-bin edges, and performs unweighted radial averaging.
+    q-bin edges, and performs optionally masked unweighted radial averaging.
 
     Empty-cell subtraction is supported after independently normalizing the
-    sample and reference scans.  Other masks, scientific corrections, and
-    absolute scaling remain outside this simplified pipeline; enabling their
-    config flags raises ``NotImplementedError``.
+    sample and reference scans.  The valid-pixel mask affects q coverage and
+    radial averaging without modifying detector arrays.  Other scientific
+    corrections and absolute scaling remain outside this simplified pipeline;
+    enabling their config flags raises ``NotImplementedError``.
     """
 
     _validate_inputs(inputs, config, metadata)
     _validate_reference_inputs(inputs, config)
     _reject_unsupported_corrections(config)
     scan = inputs.sample_scattering
+    mask_provided = inputs.valid_pixel_mask is not None
+    valid_pixel_mask = (
+        np.ones(scan.detector_shape, dtype=np.bool_)
+        if inputs.valid_pixel_mask is None
+        else inputs.valid_pixel_mask.copy()
+    )
     logger.debug(
         "Simplified reduction started: scan_id=%s detector_shape=%s "
         "normalization=%s",
@@ -140,7 +147,7 @@ def reduce_scan(
         float(np.min(q_map)),
         float(np.max(q_map)),
     )
-    q_range = resolve_q_range(q_map, config)
+    q_range = resolve_q_range(q_map, config, valid_pixel_mask)
     logger.debug(
         "Q range resolved: q_min=%.12g (%s) q_max=%.12g (%s)",
         q_range.q_min_inv_angstrom,
@@ -166,6 +173,8 @@ def reduce_scan(
         ),
         q_range=q_range,
         q_bin_edges=q_bin_edges,
+        valid_pixel_mask=valid_pixel_mask,
+        mask_provided=mask_provided,
         metadata=metadata,
     )
 
@@ -176,6 +185,7 @@ def reduce_scan(
         q_bin_edges,
         source_scan_id=scan.scan_id,
         intensity_unit=normalized.intensity_unit,
+        valid_pixel_mask=valid_pixel_mask,
         relative_scale_uncertainty=relative_scale_uncertainty,
         scale_uncertainty_components=scale_uncertainty_components,
         metadata=result_metadata,
@@ -189,6 +199,7 @@ def reduce_scan(
             else ScanSnapshot.from_scan(inputs.empty_cell_scattering)
         ),
         blocked_beam_scan=None,
+        valid_pixel_mask=valid_pixel_mask,
         config=config,
         raw_counts=raw_counts,
         raw_variance=raw_variance,
@@ -339,6 +350,8 @@ def _build_metadata(
         empty_cell_scan_id: Optional[str],
         q_range: ResolvedQRange,
         q_bin_edges: np.ndarray,
+        valid_pixel_mask: np.ndarray,
+        mask_provided: bool,
         metadata: Optional[Mapping[str, Any]],
 ) -> dict:
     """Return caller metadata extended with authoritative provenance."""
@@ -353,7 +366,7 @@ def _build_metadata(
         "version": SIMPLIFIED_PIPELINE_VERSION,
         "raw_variance_model": "poisson_counts",
         "detector_shape": list(scan.detector_shape),
-        "mask_applied": False,
+        "mask_applied": bool(np.any(~valid_pixel_mask)),
         "corrections_applied": config.subtract_empty_cell,
         "absolute_scaled": False,
     }
@@ -366,6 +379,16 @@ def _build_metadata(
         "intensity_unit": normalized.intensity_unit,
         "relative_scale_uncertainty": (
             normalized.relative_scale_uncertainty
+        ),
+    }
+    valid_pixel_count = int(np.count_nonzero(valid_pixel_mask))
+    result["mask"] = {
+        "provided": mask_provided,
+        "applied": valid_pixel_count < valid_pixel_mask.size,
+        "semantics": "true_is_valid",
+        "valid_pixel_count": valid_pixel_count,
+        "masked_pixel_count": int(
+            valid_pixel_mask.size - valid_pixel_count
         ),
     }
     if empty_cell_normalization is not None:

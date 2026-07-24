@@ -11,14 +11,14 @@
                                              ├→ 可选空 Cell 扣除
 空 Cell 计数 ─→ 泊松方差 ─→ 独立归一化 ─┘
 → q-map
-→ q 范围和 bin edges
-→ 无权径向平均
+→ 可选有效像素 mask
+→ mask 后的 q 范围和 bin edges
+→ mask 后的无权径向平均
 → I(q)
 ```
 
 以下功能仍不参与计算：
 
-- mask；
 - dark current、探测器灵敏度和立体角校正；
 - 透射率、厚度校正；
 - blocked beam 扣除；
@@ -44,9 +44,11 @@ src/sans_reduction/
 │   ├── calibration_writer.py
 │   ├── config_reader.py
 │   ├── iq_writer.py
+│   ├── mask_reader.py
 │   └── snapshot_writer.py
 └── reduction/
     ├── config.py
+    ├── mask.py
     ├── normalization.py
     ├── q_mapping.py
     ├── q_range.py
@@ -85,10 +87,15 @@ ReductionInputs(
     sample_scattering=sample_scan,
     empty_cell_scattering=None,
     blocked_beam=None,
+    valid_pixel_mask=None,
 )
 ```
 
-`empty_cell_scattering` 就是背景，不再定义额外 background 字段。启用 `subtract_empty_cell` 时必须提供该输入；未启用时提供输入也会失败，避免静默忽略。
+`empty_cell_scattering` 就是背景，不再定义额外 background 字段。启用
+`subtract_empty_cell` 时必须提供该输入；未启用时提供输入也会失败，避免
+静默忽略。YAML mask 先解析为 `MaskDefinition`，再编译成
+`valid_pixel_mask`；该可选二维布尔矩阵以 `True` 表示有效像素，省略时
+pipeline 构造全 `True` 矩阵。
 
 ### 3.3 `ReductionResult`
 
@@ -99,6 +106,7 @@ pipeline 返回一个不可变的 [`ReductionResult`](../src/sans_reduction/redu
 - `raw_counts` 和泊松 `raw_variance`；
 - 样品及可选空 Cell 的 `NormalizationResult`；
 - 最终 `reduced_intensity` 和 `reduced_variance`；
+- 最终只读 `valid_pixel_mask`；
 - `q_map`、`ResolvedQRange` 和 `q_bin_edges`；
 - 最终 `IqCurve`；
 - 标题和唯一一次生成的带时区完成时间；
@@ -127,8 +135,8 @@ result = reduce_scan(
 5. 分别对样品和可选空 Cell 调用 `normalize_detector_data()`；
 6. 启用时调用 `subtract_empty_cell()`，强度相减、独立像素方差相加；
 7. 调用 `calculate_q_map()`；
-8. 调用 `resolve_q_range()` 和 `create_q_bin_edges()`；
-9. 调用 `radial_average()`，分别传播样品和空 Cell 的 monitor 相关尺度误差；
+8. 使用有效像素 mask 调用 `resolve_q_range()` 和 `create_q_bin_edges()`；
+9. 使用同一 mask 调用 `radial_average()`，分别传播样品和空 Cell 的 monitor 相关尺度误差；
 10. 生成一次北京时间完成时间并构建 `ReductionResult`。
 
 ### 4.1 归一化
@@ -143,11 +151,14 @@ result = reduce_scan(
 
 q-map 使用波长、样品到探测器距离、像素尺寸和束流中心计算每个像素的散射矢量模。像素坐标遵循 NumPy 的 `detector_data[y, x]`。
 
-自动范围来自有效、有限 q 值的实际覆盖；log binning 排除 `q=0`。手动 `q_min` 或 `q_max` 必须落在自动覆盖范围内，不会被静默裁剪。bin edges 可为线性或对数。
+自动范围来自 mask 后有效、有限 q 值的实际覆盖；log binning 排除 `q=0`。
+手动 `q_min` 或 `q_max` 必须落在 mask 后的自动覆盖范围内，不会被静默
+裁剪。bin edges 可为线性或对数。
 
 ### 4.3 径向平均
 
-当前不使用 mask 或权重。每个非空 bin 保存：
+当前支持有效像素 mask，但不使用加权平均。mask 只参与像素选择，不修改
+任何二维强度或方差数组。每个非空 bin 保存：
 
 - bin 内 q 的算术平均；
 - bin 内归一化强度的算术平均；
@@ -155,6 +166,14 @@ q-map 使用波长、样品到探测器距离、像素尺寸和束流中心计�
 - 参与像素数。
 
 空 bin 从最终 `IqCurve` 删除。尚无 q-resolution 模型，因此不生成 `Sigma Q`。
+
+### 4.4 Mask 定义
+
+`read_mask_definition()` 严格读取版本化 YAML，生成不可变
+`MaskDefinition`；`compile_valid_pixel_mask()` 根据样品探测器尺寸生成
+`True = 有效` 的二维矩阵。当前支持包含端点的 `rectangle` 和指定宽度的
+`edge`，所有启用区域取并集。解析器拒绝重复键、未知字段、重复区域名、
+越界坐标、无效边缘宽度和探测器尺寸不匹配，不兼容旧式布尔矩阵文件。
 
 ## 5. 用户 `.dat` 契约
 
@@ -204,14 +223,17 @@ output/snapshots/<sample_scan_id>.h5
 │   ├── blocked_beam/
 │   └── source_documents/
 │       ├── raw_scan/{text + path/hash/size attrs}
-│       └── configuration/{...}
+│       ├── configuration/{...}
+│       └── mask/{...}
 ├── configuration/
-│   └── resolved_reduction_config_json
+│   ├── resolved_reduction_config_json
+│   └── resolved_mask_definition_json
 ├── intermediate/
 │   ├── raw_counts
 │   ├── raw_variance
 │   ├── normalized_intensity
 │   ├── normalized_variance
+│   ├── valid_pixel_mask
 │   ├── q_map
 │   ├── q_bin_edges
 │   ├── normalization_json
@@ -230,14 +252,16 @@ output/snapshots/<sample_scan_id>.h5
 
 数值数组使用 gzip、shuffle 和 Fletcher32。JSON dataset 使用严格 JSON，禁止 `NaN` 和 `Infinity`。原始文档按字节读取后以 UTF-8 保存，因此保留原换行形式；SHA-256 对原字节计算。
 
-Python 库调用可省略原始扫描、空 Cell 和配置的源文件路径，此时快照仍保存
+Python 库调用可省略原始扫描、空 Cell、配置和 mask 的源文件路径，此时快照仍保存
 计算状态，但相应 `provided` 属性为 false。正式 CLI 总是提供原始 ASCII
-和显式选择的一份配置 YAML；启用空 Cell 扣除时还会提供其源文件。
+和显式选择的一份配置 YAML；使用 mask 或启用空 Cell 扣除时还会提供对应
+源文件。
 
 ## 7. CLI 输出规则
 
 ```powershell
-sans-reduce reduce sample.txt --config config.yaml --wavelength 6.0 --output-dir output
+sans-reduce reduce sample.txt --config config.yaml --wavelength 6.0 `
+  --mask mask.yaml --output-dir output
 ```
 
 CLI 从样品 `scan_id` 计算两个路径：
@@ -342,13 +366,14 @@ CLI 不直接修改所选配置；审核后将
 python -m pytest -q
 ```
 
-测试覆盖：统一配置读取、数据模型、归一化、q-map、q 范围、径向平均、
+测试覆盖：统一配置与 mask 读取、数据模型、归一化、q-map、q 范围、径向平均、
 pipeline、单环束流中心拟合、固定束心样探距偏移拟合、YAML/HDF5 Writer、
 CLI 路径命名、覆盖保护和日志。
 
 关键文件：
 
 - `test/test_pipeline.py`：完整结果及未实现步骤保护；
+- `test/test_mask_reader.py`：mask 文本格式、矩阵语义和输入校验；
 - `test/test_iq_writer.py`：三行表头、三列数据和覆盖规则；
 - `test/test_snapshot_writer.py`：HDF5 结构、原文/哈希和全中间量；
 - `test/test_beam_center_calibration.py`：合成环和实际 Silver 数据标定；

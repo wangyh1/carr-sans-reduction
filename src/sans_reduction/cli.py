@@ -17,6 +17,7 @@ from sans_reduction.io import (
     format_detector_distance_offset_calibration,
     read_ascii_scan,
     read_config_mapping,
+    read_mask_definition,
     read_reduction_config,
     write_beam_center_calibration,
     write_detector_distance_offset_calibration,
@@ -28,6 +29,7 @@ from sans_reduction.models import Scan
 from sans_reduction.reduction import (
     ReductionConfig,
     ReductionInputs,
+    compile_valid_pixel_mask,
     reduce_scan,
 )
 
@@ -84,6 +86,14 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Empty-cell/background ASCII raw data file; requires "
             "subtract_empty_cell: true in the reduction config"
+        ),
+    )
+    reduce_parser.add_argument(
+        "--mask",
+        type=Path,
+        default=None,
+        help=(
+            "Versioned YAML detector-mask definition"
         ),
     )
     reduce_parser.add_argument(
@@ -264,9 +274,11 @@ def reduce_command(args: argparse.Namespace) -> None:
         args.output_dir,
     )
     logger.debug(
-        "Reduction options: beam_center=%s empty_cell=%s overwrite=%s",
+        "Reduction options: beam_center=%s empty_cell=%s mask=%s "
+        "overwrite=%s",
         args.beam_center,
         args.empty_cell,
+        args.mask,
         args.overwrite,
     )
 
@@ -292,6 +304,28 @@ def reduce_command(args: argparse.Namespace) -> None:
             empty_cell_scan.detector_shape,
             empty_cell_scan.count_time,
             empty_cell_scan.monitor_counts,
+        )
+    mask_definition = (
+        None
+        if args.mask is None
+        else read_mask_definition(args.mask)
+    )
+    valid_pixel_mask = (
+        None
+        if mask_definition is None
+        else compile_valid_pixel_mask(
+            mask_definition,
+            detector_shape=scan.detector_shape,
+        )
+    )
+    if valid_pixel_mask is not None:
+        valid_pixel_count = int(valid_pixel_mask.sum())
+        logger.info(
+            "Valid-pixel mask loaded: detector_shape=%s valid_pixels=%d "
+            "masked_pixels=%d",
+            valid_pixel_mask.shape,
+            valid_pixel_count,
+            valid_pixel_mask.size - valid_pixel_count,
         )
     user_output, snapshot_output = _resolve_output_paths(
         args.output_dir, scan.scan_id
@@ -323,6 +357,7 @@ def reduce_command(args: argparse.Namespace) -> None:
         ReductionInputs(
             sample_scattering=scan,
             empty_cell_scattering=empty_cell_scan,
+            valid_pixel_mask=valid_pixel_mask,
         ),
         config,
         metadata=_build_cli_metadata(
@@ -351,6 +386,8 @@ def reduce_command(args: argparse.Namespace) -> None:
         raw_input_path=args.input,
         empty_cell_input_path=args.empty_cell,
         config_path=args.config,
+        mask_input_path=args.mask,
+        mask_definition=mask_definition,
         command_line=args.command_line,
         overwrite=args.overwrite,
     )
@@ -558,6 +595,11 @@ def _build_cli_metadata(
             ),
             "blocked_beam": None,
             "configuration": str(args.config.resolve()),
+            "mask": (
+                None
+                if args.mask is None
+                else str(args.mask.resolve())
+            ),
         },
         "output_files": {
             "user_iq_curve": str(user_output.resolve()),

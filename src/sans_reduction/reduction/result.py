@@ -21,12 +21,15 @@ class ReductionInputs:
     """Scientific inputs reserved by the reduction workflow.
 
     Empty-cell scattering is the supported background measurement.
-    Blocked-beam input remains reserved for a later correction stage.
+    ``valid_pixel_mask`` uses ``True`` for pixels included in q coverage and
+    radial averaging.  Blocked-beam input remains reserved for a later
+    correction stage.
     """
 
     sample_scattering: Scan
     empty_cell_scattering: Optional[Scan] = None
     blocked_beam: Optional[Scan] = None
+    valid_pixel_mask: Optional[np.ndarray] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.sample_scattering, Scan):
@@ -35,6 +38,35 @@ class ReductionInputs:
             value = getattr(self, name)
             if value is not None and not isinstance(value, Scan):
                 raise TypeError(f"{name} must be a Scan or None.")
+        mask = self.valid_pixel_mask
+        if mask is not None:
+            if not isinstance(mask, np.ndarray):
+                raise TypeError(
+                    "valid_pixel_mask must be a numpy array or None."
+                )
+            if mask.ndim != 2:
+                raise ValueError(
+                    "valid_pixel_mask must be a two-dimensional array."
+                )
+            if mask.dtype != np.bool_:
+                raise TypeError(
+                    "valid_pixel_mask must contain boolean values."
+                )
+            if mask.shape != self.sample_scattering.detector_shape:
+                raise ValueError(
+                    "valid_pixel_mask must match the sample detector shape."
+                )
+            if not np.any(mask):
+                raise ValueError(
+                    "valid_pixel_mask must retain at least one pixel."
+                )
+            detached_mask = mask.copy()
+            detached_mask.setflags(write=False)
+            object.__setattr__(
+                self,
+                "valid_pixel_mask",
+                detached_mask,
+            )
 
 
 @dataclass(frozen=True, eq=False)
@@ -88,6 +120,7 @@ class ReductionResult:
     sample_scan: ScanSnapshot
     empty_cell_scan: Optional[ScanSnapshot]
     blocked_beam_scan: Optional[ScanSnapshot]
+    valid_pixel_mask: np.ndarray
     config: ReductionConfig
     raw_counts: np.ndarray
     raw_variance: np.ndarray
@@ -141,6 +174,10 @@ class ReductionResult:
             "reduced_variance", self.reduced_variance, 2
         )
         q_map = _readonly_array("q_map", self.q_map, 2)
+        valid_pixel_mask = _readonly_boolean_array(
+            "valid_pixel_mask",
+            self.valid_pixel_mask,
+        )
         q_bin_edges = _readonly_array(
             "q_bin_edges", self.q_bin_edges, 1
         )
@@ -150,6 +187,14 @@ class ReductionResult:
             )
         if q_map.shape != raw_counts.shape:
             raise ValueError("q_map must have the same shape as raw_counts.")
+        if valid_pixel_mask.shape != raw_counts.shape:
+            raise ValueError(
+                "valid_pixel_mask must have the same shape as raw_counts."
+            )
+        if not np.any(valid_pixel_mask):
+            raise ValueError(
+                "valid_pixel_mask must retain at least one pixel."
+            )
         if self.normalization.intensity.shape != raw_counts.shape:
             raise ValueError(
                 "normalization arrays must match raw_counts shape."
@@ -219,6 +264,11 @@ class ReductionResult:
             reduced_variance,
         )
         object.__setattr__(self, "q_map", q_map)
+        object.__setattr__(
+            self,
+            "valid_pixel_mask",
+            valid_pixel_mask,
+        )
         object.__setattr__(self, "q_bin_edges", q_bin_edges)
         object.__setattr__(self, "title", self.title.strip())
         object.__setattr__(
@@ -244,6 +294,22 @@ def _readonly_array(name: str, values: np.ndarray, ndim: int) -> np.ndarray:
     result = np.asarray(values, dtype=np.float64).copy()
     if not np.all(np.isfinite(result)):
         raise ValueError(f"{name} must contain only finite values.")
+    result.setflags(write=False)
+    return result
+
+
+def _readonly_boolean_array(name: str, values: np.ndarray) -> np.ndarray:
+    """Return a detached, read-only two-dimensional boolean array."""
+
+    if not isinstance(values, np.ndarray):
+        raise TypeError(f"{name} must be a numpy array.")
+    if values.ndim != 2:
+        raise ValueError(f"{name} must be two-dimensional.")
+    if values.size == 0:
+        raise ValueError(f"{name} must not be empty.")
+    if values.dtype != np.bool_:
+        raise TypeError(f"{name} must contain boolean values.")
+    result = values.copy()
     result.setflags(write=False)
     return result
 

@@ -9,7 +9,7 @@ pixel_size_y_mm: 5.0
 detector_distance_offset_mm: 689.0
 
 # 可选的 q 范围手动上下限。auto 表示使用根据 q-map 计算的探测器覆盖范围。
-# 当前版本尚未考虑束流挡板掩膜。
+# 自动范围会考虑通过 --mask 显式提供的有效像素矩阵。
 q_min_inv_angstrom: auto
 q_max_inv_angstrom: auto
 

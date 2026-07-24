@@ -48,12 +48,14 @@ def run_reduction(
         config=None,
         *,
         empty_cell=None,
+        valid_pixel_mask=None,
         metadata=None,
 ):
     return reduce_scan(
         ReductionInputs(
             sample_scattering=scan or make_scan(),
             empty_cell_scattering=empty_cell,
+            valid_pixel_mask=valid_pixel_mask,
         ),
         config or make_config(),
         metadata=metadata,
@@ -84,6 +86,8 @@ def test_reduce_scan_returns_complete_result_and_curve():
     np.testing.assert_array_equal(result.reduced_variance, 10.0)
     assert result.raw_counts.flags.writeable is False
     assert result.q_map.flags.writeable is False
+    assert result.valid_pixel_mask.flags.writeable is False
+    assert np.all(result.valid_pixel_mask)
 
 
 @pytest.mark.parametrize(
@@ -148,6 +152,60 @@ def test_pipeline_records_resolved_provenance_and_config_snapshot():
     assert provenance["q_range"]["q_max_source"] == "auto"
     assert provenance["q_range"]["requested_bin_count"] == 2
     assert provenance["q_range"]["edge_count"] == 3
+    assert provenance["mask"] == {
+        "provided": False,
+        "applied": False,
+        "semantics": "true_is_valid",
+        "valid_pixel_count": 16,
+        "masked_pixel_count": 0,
+    }
+
+
+def test_pipeline_applies_mask_to_q_coverage_and_radial_average():
+    valid_pixel_mask = np.ones((4, 4), dtype=bool)
+    valid_pixel_mask[0, 0] = False
+    valid_pixel_mask[0, -1] = False
+    valid_pixel_mask[-1, 0] = False
+    valid_pixel_mask[-1, -1] = False
+    unmasked = run_reduction()
+
+    masked = run_reduction(valid_pixel_mask=valid_pixel_mask)
+
+    assert masked.q_range.q_max_inv_angstrom < (
+        unmasked.q_range.q_max_inv_angstrom
+    )
+    assert np.sum(masked.iq_curve.n_pixels) == 12
+    np.testing.assert_array_equal(
+        masked.valid_pixel_mask,
+        valid_pixel_mask,
+    )
+    assert masked.provenance["reduction_pipeline"]["mask_applied"] is True
+    assert masked.provenance["mask"] == {
+        "provided": True,
+        "applied": True,
+        "semantics": "true_is_valid",
+        "valid_pixel_count": 12,
+        "masked_pixel_count": 4,
+    }
+    radial_metadata = masked.iq_curve.metadata["radial_average"]
+    assert radial_metadata["mask_applied"] is True
+    assert radial_metadata["valid_pixel_count"] == 12
+    assert radial_metadata["masked_pixel_count"] == 4
+
+
+def test_reduction_inputs_detaches_mask_from_caller():
+    valid_pixel_mask = np.ones((4, 4), dtype=bool)
+    valid_pixel_mask[0, 0] = False
+    inputs = ReductionInputs(
+        make_scan(),
+        valid_pixel_mask=valid_pixel_mask,
+    )
+
+    valid_pixel_mask[:] = False
+    result = reduce_scan(inputs, make_config())
+
+    assert np.count_nonzero(result.valid_pixel_mask) == 15
+    assert result.valid_pixel_mask[0, 0] == np.bool_(False)
 
 
 def test_caller_metadata_is_preserved_but_generated_provenance_wins():
@@ -347,6 +405,25 @@ def test_pipeline_rejects_invalid_empty_cell_counts(
 def test_reduction_inputs_requires_sample_scan():
     with pytest.raises(TypeError, match="sample_scattering"):
         ReductionInputs(sample_scattering=None)
+
+
+@pytest.mark.parametrize(
+    ("mask", "error_type", "message"),
+    [
+        ([[True]], TypeError, "numpy array"),
+        (np.ones(4, dtype=bool), ValueError, "two-dimensional"),
+        (np.ones((3, 3), dtype=bool), ValueError, "detector shape"),
+        (np.ones((4, 4), dtype=np.uint8), TypeError, "boolean"),
+        (np.zeros((4, 4), dtype=bool), ValueError, "at least one"),
+    ],
+)
+def test_reduction_inputs_rejects_invalid_masks(
+        mask,
+        error_type,
+        message,
+):
+    with pytest.raises(error_type, match=message):
+        ReductionInputs(make_scan(), valid_pixel_mask=mask)
 
 
 @pytest.mark.parametrize(

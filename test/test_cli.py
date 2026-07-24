@@ -147,6 +147,21 @@ def read_json_dataset(archive, path):
     return json.loads(archive[path].asstr()[()])
 
 
+def write_single_pixel_mask(path, *, shape=(4, 4)):
+    path.write_text(
+        "format: carr-sans-mask\n"
+        "version: 1\n"
+        f"detector_shape: [{shape[0]}, {shape[1]}]\n"
+        "regions:\n"
+        "  - name: top-left\n"
+        "    type: rectangle\n"
+        "    x_range: [0, 0]\n"
+        "    y_range: [0, 0]\n",
+        encoding="utf-8",
+    )
+    return path
+
+
 def test_reduce_parser_requires_explicit_config(tmp_path):
     parser = build_parser()
     with pytest.raises(SystemExit):
@@ -282,6 +297,7 @@ def test_reduce_command_writes_named_user_curve_snapshot_and_logs(
             input_path.resolve()
         )
         assert provenance["input_files"]["empty_cell_scattering"] is None
+        assert provenance["input_files"]["mask"] is None
         assert provenance["input_files"]["configuration"] == str(
             config_path.resolve()
         )
@@ -291,6 +307,89 @@ def test_reduce_command_writes_named_user_curve_snapshot_and_logs(
         assert archive[
             "inputs/source_documents/configuration/text"
         ].asstr()[()] == config_path.read_bytes().decode("utf-8")
+        assert not archive[
+            "inputs/source_documents/mask"
+        ].attrs["provided"]
+
+
+def test_reduce_command_applies_and_archives_mask(tmp_path, capsys):
+    input_path, config_path = make_reduction_files(tmp_path)
+    mask_path = write_single_pixel_mask(tmp_path / "mask.yaml")
+    output_dir = tmp_path / "output"
+
+    exit_code = main([
+        "reduce",
+        str(input_path),
+        "--config",
+        str(config_path),
+        "--wavelength",
+        "6.0",
+        "--mask",
+        str(mask_path),
+        "--output-dir",
+        str(output_dir),
+    ])
+
+    assert exit_code == 0
+    assert "Valid-pixel mask loaded" in capsys.readouterr().err
+    with h5py.File(
+        output_dir / "snapshots" / "sample.h5",
+        "r",
+    ) as archive:
+        provenance = read_json_dataset(
+            archive,
+            "provenance/reduction_provenance_json",
+        )
+        assert provenance["input_files"]["mask"] == str(
+            mask_path.resolve()
+        )
+        assert provenance["mask"]["provided"] is True
+        assert provenance["mask"]["masked_pixel_count"] == 1
+        resolved_mask = read_json_dataset(
+            archive,
+            "configuration/resolved_mask_definition_json",
+        )
+        assert resolved_mask["format"] == "carr-sans-mask"
+        assert resolved_mask["regions"][0]["name"] == "top-left"
+        assert np.sum(archive["result/n_pixels"][:]) == 15
+        np.testing.assert_array_equal(
+            archive["intermediate/valid_pixel_mask"][:],
+            np.array([
+                [False, True, True, True],
+                [True, True, True, True],
+                [True, True, True, True],
+                [True, True, True, True],
+            ]),
+        )
+        assert archive[
+            "inputs/source_documents/mask/text"
+        ].asstr()[()] == mask_path.read_bytes().decode("utf-8")
+
+
+def test_reduce_command_rejects_mask_with_wrong_shape(tmp_path, capsys):
+    input_path, config_path = make_reduction_files(tmp_path)
+    mask_path = write_single_pixel_mask(
+        tmp_path / "mask.yaml",
+        shape=(2, 2),
+    )
+    output_dir = tmp_path / "output"
+
+    exit_code = main([
+        "reduce",
+        str(input_path),
+        "--config",
+        str(config_path),
+        "--wavelength",
+        "6.0",
+        "--mask",
+        str(mask_path),
+        "--output-dir",
+        str(output_dir),
+    ])
+
+    assert exit_code == 1
+    assert "sample detector shape" in capsys.readouterr().err
+    assert not output_dir.exists()
 
 
 def test_reduce_command_records_explicit_beam_center_in_snapshot(tmp_path):

@@ -16,12 +16,17 @@ from typing import Any, Optional, Union
 import h5py
 import numpy as np
 
-from sans_reduction.reduction import ReductionResult, ScanSnapshot
+from sans_reduction.reduction import (
+    MaskDefinition,
+    ReductionResult,
+    ScanSnapshot,
+    compile_valid_pixel_mask,
+)
 
 
 logger = logging.getLogger(__name__)
 
-REDUCTION_SNAPSHOT_FORMAT_VERSION = 3
+REDUCTION_SNAPSHOT_FORMAT_VERSION = 5
 _UTF8 = h5py.string_dtype(encoding="utf-8")
 
 
@@ -32,6 +37,8 @@ def write_reduction_snapshot(
         raw_input_path: Optional[Union[str, Path]] = None,
         empty_cell_input_path: Optional[Union[str, Path]] = None,
         config_path: Optional[Union[str, Path]] = None,
+        mask_input_path: Optional[Union[str, Path]] = None,
+        mask_definition: Optional[MaskDefinition] = None,
         command_line: Optional[Sequence[str]] = None,
         overwrite: bool = False,
 ) -> None:
@@ -41,6 +48,22 @@ def write_reduction_snapshot(
         raise TypeError("result must be a ReductionResult object.")
     if not isinstance(overwrite, bool):
         raise TypeError("overwrite must be a boolean.")
+    if (
+        mask_definition is not None
+        and not isinstance(mask_definition, MaskDefinition)
+    ):
+        raise TypeError(
+            "mask_definition must be a MaskDefinition object or None."
+        )
+    if mask_definition is not None:
+        compiled_mask = compile_valid_pixel_mask(
+            mask_definition,
+            detector_shape=result.valid_pixel_mask.shape,
+        )
+        if not np.array_equal(compiled_mask, result.valid_pixel_mask):
+            raise ValueError(
+                "mask_definition does not match result.valid_pixel_mask."
+            )
     if command_line is not None and (
         isinstance(command_line, (str, bytes))
         or not isinstance(command_line, Sequence)
@@ -63,6 +86,10 @@ def write_reduction_snapshot(
             config_path,
             "config_path",
         ),
+        "mask": _as_optional_file(
+            mask_input_path,
+            "mask_input_path",
+        ),
     }
 
     logger.debug(
@@ -84,6 +111,7 @@ def write_reduction_snapshot(
                 archive,
                 result,
                 source_paths=source_paths,
+                mask_definition=mask_definition,
                 command_line=command_line,
             )
             archive.flush()
@@ -99,6 +127,7 @@ def _write_snapshot(
         result: ReductionResult,
         *,
         source_paths: Mapping[str, Optional[Path]],
+        mask_definition: Optional[MaskDefinition],
         command_line: Optional[Sequence[str]],
 ) -> None:
     """Populate one already-open HDF5 archive."""
@@ -145,6 +174,15 @@ def _write_snapshot(
         configuration,
         "resolved_reduction_config_json",
         asdict(result.config),
+    )
+    _write_json_dataset(
+        configuration,
+        "resolved_mask_definition_json",
+        (
+            None
+            if mask_definition is None
+            else mask_definition.to_dict()
+        ),
     )
 
     intermediate = archive.create_group("intermediate", track_order=True)
@@ -204,6 +242,12 @@ def _write_snapshot(
         "reduced_variance",
         result.reduced_variance,
     )
+    _write_array(
+        intermediate,
+        "valid_pixel_mask",
+        result.valid_pixel_mask,
+    )
+    intermediate["valid_pixel_mask"].attrs["semantics"] = "true_is_valid"
     _write_array(intermediate, "q_map", result.q_map)
     _write_array(intermediate, "q_bin_edges", result.q_bin_edges)
     _write_json_dataset(
