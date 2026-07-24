@@ -21,7 +21,7 @@ from sans_reduction.reduction import ReductionResult, ScanSnapshot
 
 logger = logging.getLogger(__name__)
 
-REDUCTION_SNAPSHOT_FORMAT_VERSION = 2
+REDUCTION_SNAPSHOT_FORMAT_VERSION = 3
 _UTF8 = h5py.string_dtype(encoding="utf-8")
 
 
@@ -31,8 +31,7 @@ def write_reduction_snapshot(
         *,
         raw_input_path: Optional[Union[str, Path]] = None,
         empty_cell_input_path: Optional[Union[str, Path]] = None,
-        user_config_path: Optional[Union[str, Path]] = None,
-        instrument_config_path: Optional[Union[str, Path]] = None,
+        config_path: Optional[Union[str, Path]] = None,
         command_line: Optional[Sequence[str]] = None,
         overwrite: bool = False,
 ) -> None:
@@ -60,13 +59,9 @@ def write_reduction_snapshot(
             empty_cell_input_path,
             "empty_cell_input_path",
         ),
-        "user_config": _as_optional_file(
-            user_config_path,
-            "user_config_path"
-        ),
-        "instrument_config": _as_optional_file(
-            instrument_config_path,
-            "instrument_config_path"
+        "configuration": _as_optional_file(
+            config_path,
+            "config_path",
         ),
     }
 

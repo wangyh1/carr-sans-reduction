@@ -313,9 +313,12 @@ def test_simplified_scan_to_iq_workflow_uses_temporary_geometry(tmp_path):
         monitor_counts=1_000_000,
         detector_data=np.full((4, 4), 10, dtype=np.int64),
     )
-    config_path = tmp_path / "reduction.yaml"
+    config_path = tmp_path / "config.yaml"
     config_path.write_text(
         "\n".join([
+            "pixel_size_x_mm: 5.0",
+            "pixel_size_y_mm: 5.0",
+            "detector_distance_offset_mm: 689.0",
             "q_binning: linear",
             "q_bin_count: 2",
             "normalization_mode: none",
@@ -357,7 +360,7 @@ def test_simplified_scan_to_iq_workflow_uses_temporary_geometry(tmp_path):
             "geometry": {
                 "beam_center_source": "detector_geometric_center",
                 "detector_distance_offset_mm": 689.0,
-                "detector_distance_offset_source": "temporary_default",
+                "detector_distance_offset_source": "selected_configuration",
             },
         },
     )
@@ -370,5 +373,5 @@ def test_simplified_scan_to_iq_workflow_uses_temporary_geometry(tmp_path):
     assert curve.metadata["geometry"] == {
         "beam_center_source": "detector_geometric_center",
         "detector_distance_offset_mm": 689.0,
-        "detector_distance_offset_source": "temporary_default",
+        "detector_distance_offset_source": "selected_configuration",
     }

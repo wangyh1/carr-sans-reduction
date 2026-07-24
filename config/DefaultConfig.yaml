@@ -1,11 +1,19 @@
-# 单次 SANS 规约的用户配置。
+# 开发阶段使用的完整 SANS 配置示例。
+# 程序不会自动查找或加载本文件；每次运行都必须显式指定配置路径。
+
+# 探测器几何与标定参数。
+pixel_size_x_mm: 5.0
+pixel_size_y_mm: 5.0
+
+# 定义：实际样探距减去 scan.motor_positions[0]。
+detector_distance_offset_mm: 689.0
 
 # 可选的 q 范围手动上下限。auto 表示使用根据 q-map 计算的探测器覆盖范围。
 # 当前版本尚未考虑束流挡板掩膜。
 q_min_inv_angstrom: auto
 q_max_inv_angstrom: auto
 
-# 可选的规约设置及其项目默认值。
+# 可选的规约设置及其示例值。
 q_bin_count: 128
 q_binning: log
 normalization_mode: monitor

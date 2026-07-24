@@ -29,8 +29,11 @@ def make_reduction_files(tmp_path, *, config_extra=""):
         encoding="utf-8",
     )
 
-    config_path = tmp_path / "reduction.yaml"
+    config_path = tmp_path / "config.yaml"
     config_lines = [
+        "pixel_size_x_mm: 5.0",
+        "pixel_size_y_mm: 5.0",
+        "detector_distance_offset_mm: 689.0",
         "q_binning: linear",
         "q_bin_count: 2",
         "normalization_mode: none",
@@ -72,14 +75,14 @@ def make_beam_center_calibration_files(tmp_path):
         ]),
         encoding="utf-8",
     )
-    instrument_path = tmp_path / "instrument.yaml"
-    instrument_path.write_text(
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
         "pixel_size_x_mm: 5.0\n"
         "pixel_size_y_mm: 5.0\n"
         "detector_distance_offset_mm: 1000.0\n",
         encoding="utf-8",
     )
-    return input_path, instrument_path, expected_center
+    return input_path, config_path, expected_center
 
 
 def make_detector_distance_calibration_files(tmp_path):
@@ -124,8 +127,8 @@ def make_detector_distance_calibration_files(tmp_path):
         encoding="utf-8",
     )
 
-    instrument_path = tmp_path / "instrument.yaml"
-    instrument_path.write_text(
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
         "pixel_size_x_mm: 5.0\n"
         "pixel_size_y_mm: 5.0\n"
         "detector_distance_offset_mm: 1000.0\n",
@@ -133,7 +136,7 @@ def make_detector_distance_calibration_files(tmp_path):
     )
     return (
         input_path,
-        instrument_path,
+        config_path,
         center,
         wavelength_angstrom,
         distance_offset_mm,
@@ -144,7 +147,7 @@ def read_json_dataset(archive, path):
     return json.loads(archive[path].asstr()[()])
 
 
-def test_reduce_parser_requires_user_config(tmp_path):
+def test_reduce_parser_requires_explicit_config(tmp_path):
     parser = build_parser()
     with pytest.raises(SystemExit):
         parser.parse_args([
@@ -160,20 +163,18 @@ def test_reduce_parser_requires_explicit_wavelength(tmp_path):
             "reduce",
             str(tmp_path / "sample.txt"),
             "--config",
-            str(tmp_path / "reduction.yaml"),
+            str(tmp_path / "config.yaml"),
         ])
 
 
-def test_beam_center_parser_does_not_require_reduction_inputs(tmp_path):
+def test_beam_center_parser_requires_explicit_config(tmp_path):
     parser = build_parser()
 
-    args = parser.parse_args([
-        "calibrate-beam-center",
-        str(tmp_path / "silver.txt"),
-    ])
-
-    assert args.command == "calibrate-beam-center"
-    assert args.initial_center is None
+    with pytest.raises(SystemExit):
+        parser.parse_args([
+            "calibrate-beam-center",
+            str(tmp_path / "silver.txt"),
+        ])
 
 
 def test_detector_distance_parser_requires_wavelength_and_fixed_center(
@@ -185,6 +186,21 @@ def test_detector_distance_parser_requires_wavelength_and_fixed_center(
         parser.parse_args([
             "calibrate-detector-distance",
             str(tmp_path / "silver.txt"),
+        ])
+
+
+def test_detector_distance_parser_requires_explicit_config(tmp_path):
+    parser = build_parser()
+
+    with pytest.raises(SystemExit):
+        parser.parse_args([
+            "calibrate-detector-distance",
+            str(tmp_path / "silver.txt"),
+            "--wavelength",
+            "5.0",
+            "--beam-center",
+            "63.5",
+            "63.5",
         ])
 
 
@@ -256,7 +272,7 @@ def test_reduce_command_writes_named_user_curve_snapshot_and_logs(
         assert provenance["geometry"] == {
             "beam_center_source": "detector_geometric_center",
             "detector_distance_offset_mm": 689.0,
-            "detector_distance_offset_source": "instrument_configuration",
+            "detector_distance_offset_source": "selected_configuration",
         }
         resolved_config = read_json_dataset(
             archive, "configuration/resolved_reduction_config_json"
@@ -266,9 +282,15 @@ def test_reduce_command_writes_named_user_curve_snapshot_and_logs(
             input_path.resolve()
         )
         assert provenance["input_files"]["empty_cell_scattering"] is None
+        assert provenance["input_files"]["configuration"] == str(
+            config_path.resolve()
+        )
         assert archive[
             "inputs/source_documents/raw_scan/text"
         ].asstr()[()] == input_path.read_bytes().decode("utf-8")
+        assert archive[
+            "inputs/source_documents/configuration/text"
+        ].asstr()[()] == config_path.read_bytes().decode("utf-8")
 
 
 def test_reduce_command_records_explicit_beam_center_in_snapshot(tmp_path):
@@ -508,15 +530,15 @@ def test_reduce_command_rejects_empty_cell_when_disabled(tmp_path, capsys):
 def test_beam_center_command_prints_yaml_without_distance_result(
         tmp_path, capsys
 ):
-    input_path, instrument_path, expected_center = (
+    input_path, config_path, expected_center = (
         make_beam_center_calibration_files(tmp_path)
     )
 
     exit_code = main([
         "calibrate-beam-center",
         str(input_path),
-        "--instrument-config",
-        str(instrument_path),
+        "--config",
+        str(config_path),
     ])
 
     captured = capsys.readouterr()
@@ -535,7 +557,7 @@ def test_beam_center_command_prints_yaml_without_distance_result(
 
 
 def test_beam_center_command_writes_yaml_report(tmp_path):
-    input_path, instrument_path, _ = (
+    input_path, config_path, _ = (
         make_beam_center_calibration_files(tmp_path)
     )
     output_path = tmp_path / "calibration" / "beam_center.yaml"
@@ -543,8 +565,8 @@ def test_beam_center_command_writes_yaml_report(tmp_path):
     exit_code = main([
         "calibrate-beam-center",
         str(input_path),
-        "--instrument-config",
-        str(instrument_path),
+        "--config",
+        str(config_path),
         "--output",
         str(output_path),
     ])
@@ -563,7 +585,7 @@ def test_detector_distance_command_prints_single_scan_yaml(
 ):
     (
         input_path,
-        instrument_path,
+        config_path,
         center,
         wavelength,
         expected_offset,
@@ -577,8 +599,8 @@ def test_detector_distance_command_prints_single_scan_yaml(
         "--beam-center",
         str(center[0]),
         str(center[1]),
-        "--instrument-config",
-        str(instrument_path),
+        "--config",
+        str(config_path),
     ])
 
     captured = capsys.readouterr()
@@ -597,7 +619,7 @@ def test_detector_distance_command_prints_single_scan_yaml(
 def test_detector_distance_command_writes_yaml_report(tmp_path):
     (
         input_path,
-        instrument_path,
+        config_path,
         center,
         wavelength,
         _,
@@ -612,8 +634,8 @@ def test_detector_distance_command_writes_yaml_report(tmp_path):
         "--beam-center",
         str(center[0]),
         str(center[1]),
-        "--instrument-config",
-        str(instrument_path),
+        "--config",
+        str(config_path),
         "--output",
         str(output_path),
     ])

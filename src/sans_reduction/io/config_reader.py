@@ -16,19 +16,17 @@ from sans_reduction.reduction import ReductionConfig
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_INSTRUMENT_CONFIG_PATH = (
-    Path(__file__).resolve().parents[1]
-    / "resources"
-    / "instruments"
-    / "carr.yaml"
-)
-
 _DERIVED_CONFIG_FIELDS = frozenset({
     "detector_distance_mm",
     "beam_center_x_pixel",
     "beam_center_y_pixel",
 })
 _READER_ONLY_FIELDS = frozenset({
+    "detector_distance_offset_mm",
+})
+_REQUIRED_FILE_FIELDS = frozenset({
+    "pixel_size_x_mm",
+    "pixel_size_y_mm",
     "detector_distance_offset_mm",
 })
 _CONFIG_FIELDS = frozenset(
@@ -46,7 +44,8 @@ def read_config_mapping(path: Union[str, Path]) -> Dict[str, Any]:
 
     Empty YAML files are treated as empty mappings.  The function performs
     only syntax and top-level structure checks; scientific validation is
-    delegated to :class:`ReductionConfig` after all sources are merged.
+    delegated to :class:`ReductionConfig` after the selected values are
+    resolved.
     """
 
     config_path = Path(path)
@@ -83,22 +82,21 @@ def read_reduction_config(
         scan: Scan,
         wavelength_angstrom: Real,
         beam_center: Optional[Sequence] = None,
-        instrument_config_path: Union[str, Path] = (
-            DEFAULT_INSTRUMENT_CONFIG_PATH
-        ),
         overrides: Optional[Mapping] = None,
 ) -> ReductionConfig:
     """Resolve one immutable :class:`ReductionConfig`.
 
-    Configurable values are merged in this order, from lowest to highest
-    priority:
+    One explicitly selected YAML file contains reduction parameters, detector
+    geometry, and calibration values.  Configurable values are resolved from
+    lowest to highest priority:
 
-    ``instrument YAML < user YAML < explicit overrides``.
+    ``selected YAML < explicit overrides``.
 
     ``wavelength_angstrom`` is an explicit per-reduction input.
-    ``detector_distance_offset_mm`` is read from the administrator-managed
-    instrument YAML.  The ``auto`` token for either q-range boundary is
-    normalized to the internal automatic-boundary representation.
+    ``detector_distance_offset_mm`` and pixel sizes must be present in the
+    selected YAML.  The ``auto`` token for either q-range boundary is
+    normalized to the internal automatic-boundary representation.  No
+    default path or implicit fallback configuration is used.
 
     The sample-to-detector distance is derived from the normalized integer
     motor position as
@@ -114,9 +112,8 @@ def read_reduction_config(
         raise TypeError("overrides must be a mapping or None.")
 
     logger.debug(
-        "Resolving reduction config: instrument=%s user=%s "
+        "Resolving reduction config: config=%s "
         "beam_center_supplied=%s overrides=%s",
-        instrument_config_path,
         config_path,
         beam_center is not None,
         (
@@ -126,31 +123,28 @@ def read_reduction_config(
         ),
     )
 
-    instrument_values = read_config_mapping(instrument_config_path)
-    user_values = read_config_mapping(config_path)
+    config_values = read_config_mapping(config_path)
     override_values = {} if overrides is None else dict(overrides)
 
-    _validate_input_fields(instrument_values, instrument_config_path)
-    _validate_input_fields(user_values, config_path)
+    _validate_input_fields(config_values, config_path)
     _validate_input_fields(override_values, "explicit overrides")
-    _normalize_q_range_tokens(instrument_values, instrument_config_path)
-    _normalize_q_range_tokens(user_values, config_path)
+    _normalize_q_range_tokens(config_values, config_path)
     _normalize_q_range_tokens(override_values, "explicit overrides")
 
-    if "detector_distance_offset_mm" not in instrument_values:
+    missing_fields = _REQUIRED_FILE_FIELDS - set(config_values)
+    if missing_fields:
+        names = ", ".join(sorted(missing_fields))
         raise ValueError(
-            "detector_distance_offset_mm is required in the instrument "
-            "configuration to resolve the sample-to-detector distance."
+            f"Configuration {config_path} is missing required field(s): "
+            f"{names}."
         )
+
+    resolved_values: Dict[str, Any] = dict(config_values)
+    resolved_values.update(override_values)
     distance_offset = _as_finite_float(
         "detector_distance_offset_mm",
-        instrument_values.pop("detector_distance_offset_mm"),
+        resolved_values.pop("detector_distance_offset_mm"),
     )
-
-    resolved_values: Dict[str, Any] = {}
-    resolved_values.update(instrument_values)
-    resolved_values.update(user_values)
-    resolved_values.update(override_values)
     resolved_values["wavelength_angstrom"] = wavelength_angstrom
 
     if (
@@ -272,7 +266,6 @@ def _geometric_beam_center(scan: Scan) -> Tuple[float, float]:
 
 
 __all__ = [
-    "DEFAULT_INSTRUMENT_CONFIG_PATH",
     "read_config_mapping",
     "read_reduction_config",
 ]

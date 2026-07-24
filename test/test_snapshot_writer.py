@@ -64,16 +64,15 @@ def make_result(*, with_empty_cell=False):
 
 def make_source_files(tmp_path):
     raw_path = tmp_path / "sample_001.txt"
-    user_path = tmp_path / "reduction.yaml"
-    instrument_path = tmp_path / "carr.yaml"
+    config_path = tmp_path / "config.yaml"
     raw_path.write_text("# raw\n1,2\n3,4\n", encoding="utf-8")
-    user_path.write_text("q_binning: linear\n", encoding="utf-8")
-    instrument_path.write_text(
+    config_path.write_text(
         "pixel_size_x_mm: 5.0\n"
+        "pixel_size_y_mm: 5.0\n"
         "detector_distance_offset_mm: 1000.0\n",
         encoding="utf-8",
     )
-    return raw_path, user_path, instrument_path
+    return raw_path, config_path
 
 
 def read_json_dataset(archive, path):
@@ -84,15 +83,14 @@ def test_snapshot_contains_inputs_config_intermediates_result_and_provenance(
         tmp_path
 ):
     result = make_result()
-    raw_path, user_path, instrument_path = make_source_files(tmp_path)
+    raw_path, config_path = make_source_files(tmp_path)
     output_path = tmp_path / "snapshots" / "sample_001.h5"
 
     write_reduction_snapshot(
         result,
         output_path,
         raw_input_path=raw_path,
-        user_config_path=user_path,
-        instrument_config_path=instrument_path,
+        config_path=config_path,
         command_line=["sans-reduce", "reduce", str(raw_path)],
     )
 
@@ -136,11 +134,10 @@ def test_snapshot_contains_inputs_config_intermediates_result_and_provenance(
             raw_path.read_bytes()
         ).hexdigest()
         assert archive[
-            "inputs/source_documents/user_config/text"
-        ].asstr()[()] == user_path.read_bytes().decode("utf-8")
-        assert archive[
-            "inputs/source_documents/instrument_config/text"
-        ].asstr()[()] == instrument_path.read_bytes().decode("utf-8")
+            "inputs/source_documents/configuration/text"
+        ].asstr()[()] == config_path.read_bytes().decode("utf-8")
+        assert "user_config" not in archive["inputs/source_documents"]
+        assert "instrument_config" not in archive["inputs/source_documents"]
 
         resolved_config = read_json_dataset(
             archive,
@@ -198,7 +195,7 @@ def test_snapshot_contains_inputs_config_intermediates_result_and_provenance(
 
 def test_snapshot_archives_applied_empty_cell_subtraction(tmp_path):
     result = make_result(with_empty_cell=True)
-    raw_path, user_path, instrument_path = make_source_files(tmp_path)
+    raw_path, config_path = make_source_files(tmp_path)
     empty_cell_path = tmp_path / "empty_001.txt"
     empty_cell_path.write_text(
         "# monitor counts = 250000\n2,2\n2,2\n",
@@ -211,8 +208,7 @@ def test_snapshot_archives_applied_empty_cell_subtraction(tmp_path):
         output_path,
         raw_input_path=raw_path,
         empty_cell_input_path=empty_cell_path,
-        user_config_path=user_path,
-        instrument_config_path=instrument_path,
+        config_path=config_path,
     )
 
     with h5py.File(output_path, "r") as archive:

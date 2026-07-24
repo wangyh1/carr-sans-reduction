@@ -45,17 +45,19 @@ src/sans_reduction/
 │   ├── config_reader.py
 │   ├── iq_writer.py
 │   └── snapshot_writer.py
-├── reduction/
-│   ├── config.py
-│   ├── normalization.py
-│   ├── q_mapping.py
-│   ├── q_range.py
-│   ├── radial_average.py
-│   ├── reference_subtraction.py
-│   ├── result.py
-│   └── pipeline.py
-└── resources/instruments/carr.yaml
+└── reduction/
+    ├── config.py
+    ├── normalization.py
+    ├── q_mapping.py
+    ├── q_range.py
+    ├── radial_average.py
+    ├── reference_subtraction.py
+    ├── result.py
+    └── pipeline.py
 ```
+
+仓库根目录的 `config/DefaultConfig.yaml` 是开发用完整配置示例。运行时代码
+没有默认配置路径，每次规约和标定都必须由调用方显式指定配置。
 
 IO 模块负责文件格式，reduction 模块负责科学计算，models 只保存基础数据。pipeline 是编排入口，不承担命令行解析或路径命名。
 
@@ -202,8 +204,7 @@ output/snapshots/<sample_scan_id>.h5
 │   ├── blocked_beam/
 │   └── source_documents/
 │       ├── raw_scan/{text + path/hash/size attrs}
-│       ├── user_config/{...}
-│       └── instrument_config/{...}
+│       └── configuration/{...}
 ├── configuration/
 │   └── resolved_reduction_config_json
 ├── intermediate/
@@ -229,12 +230,14 @@ output/snapshots/<sample_scan_id>.h5
 
 数值数组使用 gzip、shuffle 和 Fletcher32。JSON dataset 使用严格 JSON，禁止 `NaN` 和 `Infinity`。原始文档按字节读取后以 UTF-8 保存，因此保留原换行形式；SHA-256 对原字节计算。
 
-Python 库调用可省略三个源文件路径，此时快照仍保存计算状态，但相应 `provided` 属性为 false。正式 CLI 总是提供原始 ASCII 和两份 YAML。
+Python 库调用可省略原始扫描、空 Cell 和配置的源文件路径，此时快照仍保存
+计算状态，但相应 `provided` 属性为 false。正式 CLI 总是提供原始 ASCII
+和显式选择的一份配置 YAML；启用空 Cell 扣除时还会提供其源文件。
 
 ## 7. CLI 输出规则
 
 ```powershell
-sans-reduce reduce sample.txt --config reduction.yaml --wavelength 6.0 --output-dir output
+sans-reduce reduce sample.txt --config config.yaml --wavelength 6.0 --output-dir output
 ```
 
 CLI 从样品 `scan_id` 计算两个路径：
@@ -287,7 +290,7 @@ empty Cell counts ─→ independent normalization ─┘
 扇区覆盖率、峰信噪比和收敛状态。CLI：
 
 ```powershell
-sans-reduce calibrate-beam-center silver.txt -o beam_center.yaml
+sans-reduce calibrate-beam-center silver.txt --config config.yaml -o beam_center.yaml
 ```
 
 YAML Writer 使用临时文件和原子替换，默认保护已有报告。输出中不包含
@@ -322,15 +325,16 @@ detector_distance_offset_mm
 
 ```powershell
 sans-reduce calibrate-detector-distance silver_500.txt `
+  --config config.yaml `
   --wavelength 5.0 `
   --beam-center 59.90 65.64 `
   -o detector_distance.yaml
 ```
 
 输出 `DetectorDistanceOffsetCalibrationResult` 报告保存数据源、固定束心、
-参考参数、环拟合质量、样探距、偏移和不确定度。Writer 默认保护已有文件，CLI 不直接
-修改管理员仪器配置；审核后将
-`calibration.detector_distance_offset_mm` 显式写入仪器 YAML 顶层同名字段。
+参考参数、环拟合质量、样探距、偏移和不确定度。Writer 默认保护已有文件，
+CLI 不直接修改所选配置；审核后将
+`calibration.detector_distance_offset_mm` 显式写入实际配置 YAML 顶层同名字段。
 
 ## 11. 测试
 
@@ -338,7 +342,9 @@ sans-reduce calibrate-detector-distance silver_500.txt `
 python -m pytest -q
 ```
 
-测试覆盖：读取器、配置合并、数据模型、归一化、q-map、q 范围、径向平均、pipeline、单环束流中心拟合、固定束心样探距偏移拟合、YAML/HDF5 Writer、CLI 路径命名、覆盖保护和日志。
+测试覆盖：统一配置读取、数据模型、归一化、q-map、q 范围、径向平均、
+pipeline、单环束流中心拟合、固定束心样探距偏移拟合、YAML/HDF5 Writer、
+CLI 路径命名、覆盖保护和日志。
 
 关键文件：
 

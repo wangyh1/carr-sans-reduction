@@ -5,7 +5,6 @@ rem 无论从哪个目录调用，都切换到项目根目录
 cd /d "%~dp0"
 
 set "PYTHON=%~dp0.venv\Scripts\python.exe"
-set "CONFIG=%~dp0config\reduction.yaml"
 set "OUTPUT=%~dp0output"
 
 if not exist "%PYTHON%" (
@@ -17,13 +16,14 @@ if not exist "%PYTHON%" (
 
 if "%~1"=="" goto :usage
 if "%~2"=="" goto :usage
+if "%~3"=="" goto :usage
 
 set "OVERWRITE_ARG="
-if /I "%~3"=="--overwrite" set "OVERWRITE_ARG=--overwrite"
+if /I "%~4"=="--overwrite" set "OVERWRITE_ARG=--overwrite"
 
 "%PYTHON%" -m sans_reduction.cli reduce "%~1" ^
-    --config "%CONFIG%" ^
-    --wavelength "%~2" ^
+    --config "%~2" ^
+    --wavelength "%~3" ^
     --output-dir "%OUTPUT%" ^
     %OVERWRITE_ARG%
 
@@ -42,6 +42,6 @@ exit /b %EXIT_CODE%
 
 :usage
     echo Usage:
-    echo   %~nx0 "path\to\sample.txt" WAVELENGTH_ANGSTROM
-    echo   %~nx0 "path\to\sample.txt" WAVELENGTH_ANGSTROM --overwrite
+    echo   %~nx0 "path\to\sample.txt" "path\to\config.yaml" WAVELENGTH_ANGSTROM
+    echo   %~nx0 "path\to\sample.txt" "path\to\config.yaml" WAVELENGTH_ANGSTROM --overwrite
     exit /b 2

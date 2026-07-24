@@ -13,7 +13,6 @@ from sans_reduction.calibration import (
     calibrate_detector_distance_offset,
 )
 from sans_reduction.io import (
-    DEFAULT_INSTRUMENT_CONFIG_PATH,
     format_beam_center_calibration,
     format_detector_distance_offset_calibration,
     read_ascii_scan,
@@ -92,7 +91,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--config",
         type=Path,
         required=True,
-        help="User reduction YAML file",
+        help="Complete reduction configuration YAML file",
     )
     reduce_parser.add_argument(
         "--wavelength",
@@ -100,12 +99,6 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         metavar="ANGSTROM",
         help="Incident neutron wavelength in angstrom",
-    )
-    reduce_parser.add_argument(
-        "--instrument-config",
-        type=Path,
-        default=None,
-        help="Instrument YAML file; defaults to the packaged CARR config",
     )
     reduce_parser.add_argument(
         "--beam-center",
@@ -141,10 +134,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Silver-stearate ASCII scattering data file",
     )
     center_parser.add_argument(
-        "--instrument-config",
+        "-c",
+        "--config",
         type=Path,
-        default=None,
-        help="Instrument YAML file; defaults to the packaged CARR config",
+        required=True,
+        help="Complete reduction configuration YAML file",
     )
     center_parser.add_argument(
         "--initial-center",
@@ -212,10 +206,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Fixed calibrated beam centre in pixel coordinates",
     )
     distance_parser.add_argument(
-        "--instrument-config",
+        "-c",
+        "--config",
         type=Path,
-        default=None,
-        help="Instrument YAML file; defaults to the packaged CARR config",
+        required=True,
+        help="Complete reduction configuration YAML file",
     )
     distance_parser.add_argument(
         "--d-spacing",
@@ -260,11 +255,6 @@ def build_parser() -> argparse.ArgumentParser:
 def reduce_command(args: argparse.Namespace) -> None:
     """Run sample ASCII to user I(q) and developer-snapshot reduction."""
 
-    instrument_config_path = (
-        DEFAULT_INSTRUMENT_CONFIG_PATH
-        if args.instrument_config is None
-        else args.instrument_config
-    )
     logger.info(
         "Reduction started: sample=%s config=%s wavelength_angstrom=%.6g "
         "output_dir=%s",
@@ -274,9 +264,7 @@ def reduce_command(args: argparse.Namespace) -> None:
         args.output_dir,
     )
     logger.debug(
-        "Reduction options: instrument_config=%s beam_center=%s "
-        "empty_cell=%s overwrite=%s",
-        instrument_config_path,
+        "Reduction options: beam_center=%s empty_cell=%s overwrite=%s",
         args.beam_center,
         args.empty_cell,
         args.overwrite,
@@ -319,7 +307,6 @@ def reduce_command(args: argparse.Namespace) -> None:
         scan=scan,
         wavelength_angstrom=args.wavelength,
         beam_center=args.beam_center,
-        instrument_config_path=instrument_config_path,
     )
     logger.info(
         "Configuration resolved: normalization=%s q_binning=%s "
@@ -342,7 +329,6 @@ def reduce_command(args: argparse.Namespace) -> None:
             args=args,
             scan=scan,
             config=config,
-            instrument_config_path=instrument_config_path,
             user_output=user_output,
             snapshot_output=snapshot_output,
         ),
@@ -364,8 +350,7 @@ def reduce_command(args: argparse.Namespace) -> None:
         snapshot_output,
         raw_input_path=args.input,
         empty_cell_input_path=args.empty_cell,
-        user_config_path=args.config,
-        instrument_config_path=instrument_config_path,
+        config_path=args.config,
         command_line=args.command_line,
         overwrite=args.overwrite,
     )
@@ -381,33 +366,28 @@ def reduce_command(args: argparse.Namespace) -> None:
 def calibrate_beam_center_command(args: argparse.Namespace) -> None:
     """Calibrate a beam centre without changing distance configuration."""
 
-    instrument_config_path = (
-        DEFAULT_INSTRUMENT_CONFIG_PATH
-        if args.instrument_config is None
-        else args.instrument_config
-    )
     logger.info(
-        "Beam-centre calibration started: input=%s instrument=%s",
+        "Beam-centre calibration started: input=%s config=%s",
         args.input,
-        instrument_config_path,
+        args.config,
     )
     scan = read_ascii_scan(args.input)
-    instrument_values = read_config_mapping(instrument_config_path)
+    config_values = read_config_mapping(args.config)
     missing_pixel_fields = [
         name
         for name in ("pixel_size_x_mm", "pixel_size_y_mm")
-        if name not in instrument_values
+        if name not in config_values
     ]
     if missing_pixel_fields:
         names = ", ".join(missing_pixel_fields)
         raise ValueError(
-            f"Instrument configuration is missing: {names}."
+            f"Configuration is missing: {names}."
         )
 
     result = calibrate_beam_center(
         scan,
-        pixel_size_x_mm=instrument_values["pixel_size_x_mm"],
-        pixel_size_y_mm=instrument_values["pixel_size_y_mm"],
+        pixel_size_x_mm=config_values["pixel_size_x_mm"],
+        pixel_size_y_mm=config_values["pixel_size_y_mm"],
         initial_center=args.initial_center,
         sector_count=args.sectors,
         ring_radius_range_mm=args.ring_radius_range_mm,
@@ -447,40 +427,35 @@ def calibrate_detector_distance_command(
 ) -> None:
     """Calibrate the detector-distance motor offset at a fixed centre."""
 
-    instrument_config_path = (
-        DEFAULT_INSTRUMENT_CONFIG_PATH
-        if args.instrument_config is None
-        else args.instrument_config
-    )
     logger.info(
         "Detector-distance offset calibration started: input=%s "
         "wavelength_angstrom=%.6g beam_center=(%.6g, %.6g) "
-        "instrument=%s",
+        "config=%s",
         args.input,
         args.wavelength,
         args.beam_center[0],
         args.beam_center[1],
-        instrument_config_path,
+        args.config,
     )
     scan = read_ascii_scan(args.input)
-    instrument_values = read_config_mapping(instrument_config_path)
+    config_values = read_config_mapping(args.config)
     missing_pixel_fields = [
         name
         for name in ("pixel_size_x_mm", "pixel_size_y_mm")
-        if name not in instrument_values
+        if name not in config_values
     ]
     if missing_pixel_fields:
         names = ", ".join(missing_pixel_fields)
         raise ValueError(
-            f"Instrument configuration is missing: {names}."
+            f"Configuration is missing: {names}."
         )
 
     result = calibrate_detector_distance_offset(
         scan,
         beam_center=args.beam_center,
         wavelength_angstrom=args.wavelength,
-        pixel_size_x_mm=instrument_values["pixel_size_x_mm"],
-        pixel_size_y_mm=instrument_values["pixel_size_y_mm"],
+        pixel_size_x_mm=config_values["pixel_size_x_mm"],
+        pixel_size_y_mm=config_values["pixel_size_y_mm"],
         reference_d_spacing_angstrom=args.d_spacing,
         ring_order=args.ring_order,
         ring_radius_range_mm=args.ring_radius_range_mm,
@@ -565,7 +540,6 @@ def _build_cli_metadata(
         args: argparse.Namespace,
         scan: Scan,
         config: ReductionConfig,
-        instrument_config_path: Path,
         user_output: Path,
         snapshot_output: Path,
 ) -> dict:
@@ -583,8 +557,7 @@ def _build_cli_metadata(
                 else str(args.empty_cell.resolve())
             ),
             "blocked_beam": None,
-            "user_config": str(args.config.resolve()),
-            "instrument_config": str(instrument_config_path.resolve()),
+            "configuration": str(args.config.resolve()),
         },
         "output_files": {
             "user_iq_curve": str(user_output.resolve()),
@@ -606,7 +579,7 @@ def _build_cli_metadata(
                 else "explicit_cli"
             ),
             "detector_distance_offset_mm": distance_offset,
-            "detector_distance_offset_source": "instrument_configuration",
+            "detector_distance_offset_source": "selected_configuration",
         },
     }
 

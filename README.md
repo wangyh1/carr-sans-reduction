@@ -22,7 +22,7 @@
 已实现的核心模块包括：
 
 - ASCII 原始数据读取和 `Scan` 建模；
-- 仪器配置与用户配置合并；
+- 单一 YAML 配置的显式读取与校验；
 - 基于探测器几何的 q-map；
 - 自动 q 覆盖范围及手动 q 边界；
 - 按百万 monitor 计数、按一小时或不归一化；
@@ -60,7 +60,7 @@ HDF5 开发快照由 `h5py` 写出，已列入项目依赖。
 ## 使用 CLI
 
 ```powershell
-sans-reduce reduce data/sample.txt --config config/reduction.yaml --wavelength 6.0
+sans-reduce reduce data/sample.txt --config config/DefaultConfig.yaml --wavelength 6.0
 ```
 
 默认结果为：
@@ -70,10 +70,11 @@ output/sample.dat
 output/snapshots/sample.h5
 ```
 
-文件名由样品散射数据的 `scan_id` 唯一确定。`--wavelength ANGSTROM` 是每次规约都必须显式提供的入射中子波长。可选参数：
+文件名由样品散射数据的 `scan_id` 唯一确定。`--config FILE` 和
+`--wavelength ANGSTROM` 是每次规约都必须显式提供的配置文件和入射中子
+波长。可选参数：
 
 - `-o, --output-dir DIR`：修改输出根目录；
-- `--instrument-config FILE`：使用指定仪器 YAML；
 - `--beam-center X Y`：临时指定束流中心；省略时使用探测器几何中心；
 - `--empty-cell FILE`：提供空 Cell/背景 ASCII；同时需要在 YAML 中启用 `subtract_empty_cell`；
 - `--overwrite`：同时允许替换同一 ID 的 `.dat` 与 `.h5`；
@@ -84,13 +85,13 @@ output/snapshots/sample.h5
 
 ```powershell
 sans-reduce -v --log-file logs/reduce.log reduce data/sample.txt `
-  --config config/reduction.yaml `
+  --config config/DefaultConfig.yaml `
   --wavelength 6.0 `
   --output-dir output `
   --overwrite
 ```
 
-空 Cell 扣除需要先在用户 YAML 中设置：
+空 Cell 扣除需要先在所选配置 YAML 中设置：
 
 ```yaml
 subtract_empty_cell: true
@@ -101,26 +102,26 @@ subtract_empty_cell: true
 ```powershell
 sans-reduce reduce data/sample.txt `
   --empty-cell data/empty_cell.txt `
-  --config config/reduction.yaml `
+  --config config/DefaultConfig.yaml `
   --wavelength 6.0
 ```
 
-束流中心标定不需要用户归约 YAML、波长或样探距：
+束流中心标定不需要波长或样探距，但必须显式指定提供像素尺寸的配置：
 
 ```powershell
 sans-reduce calibrate-beam-center `
   data/Silver_8mm_500_4500rpm_8h_20260513_172825.txt `
+  --config config/DefaultConfig.yaml `
   --output output/beam_center.yaml
 ```
 
-默认使用仪器配置中的像素尺寸，以探测器几何中心为初值，将强环分为
+程序使用所选配置中的像素尺寸，以探测器几何中心为初值，将强环分为
 36 个方位扇区并进行稳健圆拟合。省略 `--output` 时，YAML 报告输出到
 stdout。可选参数：
 
 - `--initial-center X Y`：指定拟合初值；
 - `--ring-radius-range-mm MIN MAX`：限制强环物理半径搜索范围；
 - `--sectors N`：修改方位扇区数；
-- `--instrument-config FILE`：指定像素尺寸来源；
 - `--overwrite`：允许替换已有标定报告。
 
 报告只包含束流中心、统计标准误差和环拟合质量，不计算或修改样探距及其
@@ -133,12 +134,13 @@ stdout。可选参数：
 ```powershell
 sans-reduce calibrate-detector-distance `
   data/Silver_8mm_500_4500rpm_8h_20260513_172825.txt `
+  --config config/DefaultConfig.yaml `
   --wavelength 5.0 `
   --beam-center 59.90 65.64 `
   --output output/detector_distance.yaml
 ```
 
-程序默认使用硬脂酸银 `48.68 Å` 的一阶衍射环和仪器配置中的像素尺寸。
+程序默认使用硬脂酸银 `48.68 Å` 的一阶衍射环，并使用所选配置中的像素尺寸。
 程序拟合物理环半径、推导实际样探距，再减去文件头中的第一个电机位置。
 不同探测器位置的束流中心可能不同，因此不跨位置合并输入或共享束心。
 可选参数：
@@ -146,11 +148,10 @@ sans-reduce calibrate-detector-distance `
 - `--d-spacing ANGSTROM`：覆盖参考晶面间距；
 - `--ring-order N`：选择衍射环级次；
 - `--ring-radius-range-mm MIN MAX`：限制参考环搜索范围；
-- `--instrument-config FILE`：指定像素尺寸来源；
 - `--overwrite`：允许替换已有标定报告。
 
-报告中的 `calibration.detector_distance_offset_mm` 对应仪器配置顶层同名
-字段。命令只生成管理员审核用报告，不会自动改写仪器 YAML；审核后应由
+报告中的 `calibration.detector_distance_offset_mm` 对应所选配置顶层同名
+字段。命令只生成管理员审核用报告，不会自动改写配置 YAML；审核后应由
 管理员显式更新配置。
 
 ## 用户曲线 `.dat`
@@ -177,7 +178,7 @@ Q                   I(Q)                Sigma I(Q)
 开发快照默认位于 `output/snapshots/`，用于归档和复现。主要内容包括：
 
 - 样品及可选空 Cell `Scan` 的全部字段和原始探测器矩阵；
-- 原始 ASCII、用户 YAML、仪器 YAML 的原文、路径、大小和 SHA-256；
+- 原始 ASCII 和所选配置 YAML 的原文、路径、大小和 SHA-256；
 - 完整解析后的 `ReductionConfig`；
 - 原始计数、原始方差、样品与空 Cell 的归一化结果，以及扣除后的二维强度和方差；
 - q-map、解析后的 q 范围、q bin edges；
@@ -189,13 +190,21 @@ Q                   I(Q)                Sigma I(Q)
 
 ## 配置
 
-默认用户规约位于 [`config/reduction.yaml`](config/reduction.yaml)。波长不保存在 YAML 中，必须通过 CLI 的 `--wavelength` 或 Python API 的 `wavelength_angstrom` 显式提供。管理员维护的仪器与标定参数位于 [`src/sans_reduction/resources/instruments/carr.yaml`](src/sans_reduction/resources/instruments/carr.yaml)。
+每次规约都必须显式选择一份完整配置 YAML。程序不会搜索或加载默认配置。
+[`config/DefaultConfig.yaml`](config/DefaultConfig.yaml) 只是开发阶段便于使用的
+完整示例，文件名不表示运行时默认值；生产运行应传入当次实验实际使用的
+配置。波长不保存在 YAML 中，仍必须通过 CLI 的 `--wavelength` 或 Python
+API 的 `wavelength_angstrom` 显式提供。
 
 配置优先级为：
 
 ```text
-仪器 YAML < 用户 YAML < 显式代码覆盖
+所选配置 YAML < 显式代码覆盖
 ```
+
+同一份 YAML 同时保存探测器几何、标定参数和规约参数，其中
+`pixel_size_x_mm`、`pixel_size_y_mm` 与
+`detector_distance_offset_mm` 是规约所需字段。
 
 探测器距离当前按下式得到：
 
@@ -204,7 +213,10 @@ detector_distance_mm
   = scan.motor_positions[0] + detector_distance_offset_mm
 ```
 
-其中打包仪器配置的偏移量当前为 `689 mm`，只在仪器 YAML 中由管理员维护，不在用户配置中提供。可使用 `calibrate-detector-distance` 生成审核用偏移标定报告。束流中心省略时使用像素中心坐标系下的探测器几何中心；日常实验应优先使用 `calibrate-beam-center` 的结果显式覆盖。
+开发示例配置中的偏移量当前为 `689 mm`。可使用
+`calibrate-detector-distance` 生成审核用偏移标定报告，再由管理员将审核值
+写入实际使用的配置。束流中心省略时使用像素中心坐标系下的探测器几何
+中心；日常实验应优先使用 `calibrate-beam-center` 的结果显式覆盖。
 
 三种归一化模式：
 
@@ -225,7 +237,7 @@ from sans_reduction.reduction import ReductionInputs, reduce_scan
 
 scan = read_ascii_scan("data/sample.txt")
 config = read_reduction_config(
-    "config/reduction.yaml",
+    "config/DefaultConfig.yaml",
     scan=scan,
     wavelength_angstrom=6.0,
 )
@@ -239,7 +251,7 @@ write_reduction_snapshot(
     result,
     "output/snapshots/sample.h5",
     raw_input_path="data/sample.txt",
-    user_config_path="config/reduction.yaml",
+    config_path="config/DefaultConfig.yaml",
 )
 ```
 
