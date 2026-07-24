@@ -73,7 +73,7 @@ def test_default_instrument_config_contains_admin_managed_geometry():
     assert values == {
         "pixel_size_x_mm": 5.0,
         "pixel_size_y_mm": 5.0,
-        "detector_distance_offset_mm": 1000.0,
+        "detector_distance_offset_mm": 689.0,
     }
 
 

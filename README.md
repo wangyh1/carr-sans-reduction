@@ -28,6 +28,7 @@
 - 按百万 monitor 计数、按一小时或不归一化；
 - 独立归一化后的空 Cell/背景扣除及方差传播；
 - 基于单个强衍射环的束流中心标定；
+- 使用该探测器位置对应束心的单扫描样探距电机偏移标定；
 - 无 mask 径向平均；
 - 完整 `ReductionResult` 及双结果输出；
 - `reduce` CLI 与分级日志。
@@ -126,6 +127,32 @@ stdout。可选参数：
 偏移量。报告中的 `beam_center.x_pixel` 和 `beam_center.y_pixel` 可用于
 `reduce --beam-center X Y`。
 
+样探距偏移标定每次只接收一个硬脂酸银扫描，并需要显式提供该探测器电机
+位置下已标定的束心和入射波长：
+
+```powershell
+sans-reduce calibrate-detector-distance `
+  data/Silver_8mm_500_4500rpm_8h_20260513_172825.txt `
+  --wavelength 5.0 `
+  --beam-center 59.90 65.64 `
+  --output output/detector_distance.yaml
+```
+
+程序默认使用硬脂酸银 `48.68 Å` 的一阶衍射环和仪器配置中的像素尺寸。
+程序拟合物理环半径、推导实际样探距，再减去文件头中的第一个电机位置。
+不同探测器位置的束流中心可能不同，因此不跨位置合并输入或共享束心。
+可选参数：
+
+- `--d-spacing ANGSTROM`：覆盖参考晶面间距；
+- `--ring-order N`：选择衍射环级次；
+- `--ring-radius-range-mm MIN MAX`：限制参考环搜索范围；
+- `--instrument-config FILE`：指定像素尺寸来源；
+- `--overwrite`：允许替换已有标定报告。
+
+报告中的 `calibration.detector_distance_offset_mm` 对应仪器配置顶层同名
+字段。命令只生成管理员审核用报告，不会自动改写仪器 YAML；审核后应由
+管理员显式更新配置。
+
 ## 用户曲线 `.dat`
 
 用户文件只包含标题、规约完成时间、物理量、单位以及最终三列曲线：
@@ -177,7 +204,7 @@ detector_distance_mm
   = scan.motor_positions[0] + detector_distance_offset_mm
 ```
 
-其中偏移量当前为 `1000 mm`，只在仪器 YAML 中由管理员或低频样探距标定程序维护，不在用户配置中提供。束流中心省略时使用像素中心坐标系下的探测器几何中心；日常实验应优先使用 `calibrate-beam-center` 的结果显式覆盖。
+其中打包仪器配置的偏移量当前为 `689 mm`，只在仪器 YAML 中由管理员维护，不在用户配置中提供。可使用 `calibrate-detector-distance` 生成审核用偏移标定报告。束流中心省略时使用像素中心坐标系下的探测器几何中心；日常实验应优先使用 `calibrate-beam-center` 的结果显式覆盖。
 
 三种归一化模式：
 

@@ -1,4 +1,4 @@
-"""Write beam-centre calibration reports as UTF-8 YAML."""
+"""Write calibration reports as UTF-8 YAML."""
 
 import os
 from pathlib import Path
@@ -7,7 +7,10 @@ from typing import Union
 
 import yaml
 
-from sans_reduction.calibration import BeamCenterCalibrationResult
+from sans_reduction.calibration import (
+    BeamCenterCalibrationResult,
+    DetectorDistanceOffsetCalibrationResult,
+)
 
 
 def format_beam_center_calibration(
@@ -36,6 +39,55 @@ def write_beam_center_calibration(
 
     if not isinstance(overwrite, bool):
         raise TypeError("overwrite must be a boolean.")
+    text = format_beam_center_calibration(result)
+    _write_calibration_report(
+        text,
+        output_path,
+        overwrite=overwrite,
+    )
+
+
+def format_detector_distance_offset_calibration(
+        result: DetectorDistanceOffsetCalibrationResult,
+) -> str:
+    """Return one detector-distance offset calibration YAML report."""
+
+    if not isinstance(result, DetectorDistanceOffsetCalibrationResult):
+        raise TypeError(
+            "result must be a "
+            "DetectorDistanceOffsetCalibrationResult object."
+        )
+    return yaml.safe_dump(
+        result.to_mapping(),
+        allow_unicode=True,
+        sort_keys=False,
+    )
+
+
+def write_detector_distance_offset_calibration(
+        result: DetectorDistanceOffsetCalibrationResult,
+        output_path: Union[str, Path],
+        *,
+        overwrite: bool = False,
+) -> None:
+    """Atomically write one detector-distance offset YAML report."""
+
+    if not isinstance(overwrite, bool):
+        raise TypeError("overwrite must be a boolean.")
+    text = format_detector_distance_offset_calibration(result)
+    _write_calibration_report(
+        text,
+        output_path,
+        overwrite=overwrite,
+    )
+
+
+def _write_calibration_report(
+        text: str,
+        output_path: Union[str, Path],
+        *,
+        overwrite: bool,
+) -> None:
     path = _as_yaml_path(output_path)
     if path.exists() and path.is_dir():
         raise ValueError(f"Output path is a directory: {path}")
@@ -45,7 +97,6 @@ def write_beam_center_calibration(
             "Set overwrite=True to replace it."
         )
 
-    text = format_beam_center_calibration(result)
     path.parent.mkdir(parents=True, exist_ok=True)
     file_descriptor, temporary_name = tempfile.mkstemp(
         prefix=f".{path.stem}.",
@@ -84,12 +135,14 @@ def _as_yaml_path(output_path: Union[str, Path]) -> Path:
         raise ValueError("output_path must identify a file.")
     if path.suffix.casefold() not in {".yaml", ".yml"}:
         raise ValueError(
-            "beam-centre calibration output must use .yaml or .yml."
+            "calibration output must use .yaml or .yml."
         )
     return path
 
 
 __all__ = [
     "format_beam_center_calibration",
+    "format_detector_distance_offset_calibration",
     "write_beam_center_calibration",
+    "write_detector_distance_offset_calibration",
 ]

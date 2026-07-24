@@ -34,12 +34,14 @@ src/sans_reduction/
 ├── cli.py
 ├── logging_config.py
 ├── calibration/
-│   └── beam_center.py
+│   ├── beam_center.py
+│   └── detector_distance.py
 ├── models/
 │   ├── scan.py
 │   └── iq_curve.py
 ├── io/
 │   ├── ascii_reader.py
+│   ├── calibration_writer.py
 │   ├── config_reader.py
 │   ├── iq_writer.py
 │   └── snapshot_writer.py
@@ -292,13 +294,51 @@ YAML Writer 使用临时文件和原子替换，默认保护已有报告。输�
 `detector_distance_mm` 或 `detector_distance_offset_mm`，从数据契约上避免
 高频束流中心标定意外改变低频机械标定参数。
 
-## 10. 测试
+## 10. 样探距偏移标定
+
+[`calibrate_detector_distance_offset()`](../src/sans_reduction/calibration/detector_distance.py)
+是单扫描、固定束心的低频机械标定流程。它要求调用方显式提供当前探测器
+电机位置对应的束心和波长，并从 `Scan.motor_positions[0]` 读取电机位置。
+束心在此过程中不参与拟合，避免距离与中心参数相互补偿。不同探测器位置
+可能具有不同束心，因此 API 和 CLI 都不接受多扫描输入。
+
+对参考晶面间距 \(d\)、环级次 \(n\) 和波长 \(\lambda\)，计算：
+
+```text
+two_theta = 2 * asin(n * wavelength / (2 * d_spacing))
+sample_detector_distance_mm = ring_radius_mm / tan(two_theta)
+detector_distance_offset_mm
+  = sample_detector_distance_mm - detector_motor_position_mm
+```
+
+当前前向探测器几何要求 `0 < two_theta < 90 degree`，不满足时立即拒绝标定。
+
+每个输入扫描先按固定束心构造物理半径图，对径向强度曲线去除慢变背景并
+定位最显著峰，再用“线性背景 + Gaussian 峰”的 `soft_l1` 稳健拟合求环
+半径、FWHM 和统计标准误差。波长、晶面间距、像素尺寸和电机位置的系统
+误差不包含在当前不确定度中。
+
+默认参考是硬脂酸银 `d = 48.68 Å` 的一阶环。CLI：
+
+```powershell
+sans-reduce calibrate-detector-distance silver_500.txt `
+  --wavelength 5.0 `
+  --beam-center 59.90 65.64 `
+  -o detector_distance.yaml
+```
+
+输出 `DetectorDistanceOffsetCalibrationResult` 报告保存数据源、固定束心、
+参考参数、环拟合质量、样探距、偏移和不确定度。Writer 默认保护已有文件，CLI 不直接
+修改管理员仪器配置；审核后将
+`calibration.detector_distance_offset_mm` 显式写入仪器 YAML 顶层同名字段。
+
+## 11. 测试
 
 ```powershell
 python -m pytest -q
 ```
 
-测试覆盖：读取器、配置合并、数据模型、归一化、q-map、q 范围、径向平均、pipeline、单环束流中心拟合、YAML/HDF5 Writer、CLI 路径命名、覆盖保护和日志。
+测试覆盖：读取器、配置合并、数据模型、归一化、q-map、q 范围、径向平均、pipeline、单环束流中心拟合、固定束心样探距偏移拟合、YAML/HDF5 Writer、CLI 路径命名、覆盖保护和日志。
 
 关键文件：
 
@@ -306,5 +346,6 @@ python -m pytest -q
 - `test/test_iq_writer.py`：三行表头、三列数据和覆盖规则；
 - `test/test_snapshot_writer.py`：HDF5 结构、原文/哈希和全中间量；
 - `test/test_beam_center_calibration.py`：合成环和实际 Silver 数据标定；
+- `test/test_detector_distance_calibration.py`：单扫描合成环、实际 Silver 数据和偏移报告；
 - `test/test_calibration_writer.py`：标定 YAML 格式和覆盖保护；
-- `test/test_cli.py`：规约、束流中心标定、输出和日志。
+- `test/test_cli.py`：规约、束流中心/样探距标定、输出和日志。

@@ -8,15 +8,19 @@ from typing import Optional, Sequence
 
 from sans_reduction.calibration import (
     DEFAULT_BEAM_CENTER_SECTOR_COUNT,
+    SILVER_STEARATE_D_SPACING_ANGSTROM,
     calibrate_beam_center,
+    calibrate_detector_distance_offset,
 )
 from sans_reduction.io import (
     DEFAULT_INSTRUMENT_CONFIG_PATH,
     format_beam_center_calibration,
+    format_detector_distance_offset_calibration,
     read_ascii_scan,
     read_config_mapping,
     read_reduction_config,
     write_beam_center_calibration,
+    write_detector_distance_offset_calibration,
     write_iq_curve,
     write_reduction_snapshot,
 )
@@ -175,6 +179,77 @@ def build_parser() -> argparse.ArgumentParser:
         help="Write a YAML report instead of printing it to stdout",
     )
     center_parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Replace an existing calibration YAML report",
+    )
+
+    distance_parser = subparsers.add_parser(
+        "calibrate-detector-distance",
+        help=(
+            "Fit the sample-to-detector distance motor offset from "
+            "silver-stearate rings"
+        ),
+    )
+    distance_parser.add_argument(
+        "input",
+        type=Path,
+        help="Silver-stearate ASCII scattering data file",
+    )
+    distance_parser.add_argument(
+        "--wavelength",
+        type=float,
+        required=True,
+        metavar="ANGSTROM",
+        help="Incident neutron wavelength in angstrom",
+    )
+    distance_parser.add_argument(
+        "--beam-center",
+        type=float,
+        nargs=2,
+        required=True,
+        metavar=("X_PIXEL", "Y_PIXEL"),
+        help="Fixed calibrated beam centre in pixel coordinates",
+    )
+    distance_parser.add_argument(
+        "--instrument-config",
+        type=Path,
+        default=None,
+        help="Instrument YAML file; defaults to the packaged CARR config",
+    )
+    distance_parser.add_argument(
+        "--d-spacing",
+        type=float,
+        default=SILVER_STEARATE_D_SPACING_ANGSTROM,
+        metavar="ANGSTROM",
+        help=(
+            "Reference d-spacing in angstrom "
+            f"(default: {SILVER_STEARATE_D_SPACING_ANGSTROM})"
+        ),
+    )
+    distance_parser.add_argument(
+        "--ring-order",
+        type=int,
+        default=1,
+        metavar="N",
+        help="Reference diffraction-ring order (default: 1)",
+    )
+    distance_parser.add_argument(
+        "--ring-radius-range-mm",
+        type=float,
+        nargs=2,
+        metavar=("MIN_MM", "MAX_MM"),
+        default=None,
+        help="Optional physical-radius search range for the reference ring",
+    )
+    distance_parser.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        default=None,
+        help="Write a YAML report instead of printing it to stdout",
+    )
+    distance_parser.add_argument(
         "--overwrite",
         action="store_true",
         help="Replace an existing calibration YAML report",
@@ -367,6 +442,76 @@ def calibrate_beam_center_command(args: argparse.Namespace) -> None:
         )
 
 
+def calibrate_detector_distance_command(
+        args: argparse.Namespace,
+) -> None:
+    """Calibrate the detector-distance motor offset at a fixed centre."""
+
+    instrument_config_path = (
+        DEFAULT_INSTRUMENT_CONFIG_PATH
+        if args.instrument_config is None
+        else args.instrument_config
+    )
+    logger.info(
+        "Detector-distance offset calibration started: input=%s "
+        "wavelength_angstrom=%.6g beam_center=(%.6g, %.6g) "
+        "instrument=%s",
+        args.input,
+        args.wavelength,
+        args.beam_center[0],
+        args.beam_center[1],
+        instrument_config_path,
+    )
+    scan = read_ascii_scan(args.input)
+    instrument_values = read_config_mapping(instrument_config_path)
+    missing_pixel_fields = [
+        name
+        for name in ("pixel_size_x_mm", "pixel_size_y_mm")
+        if name not in instrument_values
+    ]
+    if missing_pixel_fields:
+        names = ", ".join(missing_pixel_fields)
+        raise ValueError(
+            f"Instrument configuration is missing: {names}."
+        )
+
+    result = calibrate_detector_distance_offset(
+        scan,
+        beam_center=args.beam_center,
+        wavelength_angstrom=args.wavelength,
+        pixel_size_x_mm=instrument_values["pixel_size_x_mm"],
+        pixel_size_y_mm=instrument_values["pixel_size_y_mm"],
+        reference_d_spacing_angstrom=args.d_spacing,
+        ring_order=args.ring_order,
+        ring_radius_range_mm=args.ring_radius_range_mm,
+    )
+    logger.info(
+        "Detector-distance offset calibration completed: "
+        "scan_id=%s offset_mm=%.6f standard_error_mm=%.6f "
+        "ring_radius_mm=%.6f",
+        result.source_scan_id,
+        result.detector_distance_offset_mm,
+        result.offset_standard_error_mm,
+        result.ring_radius_mm,
+    )
+    if args.output is None:
+        print(
+            format_detector_distance_offset_calibration(result),
+            end="",
+        )
+    else:
+        write_detector_distance_offset_calibration(
+            result,
+            args.output,
+            overwrite=args.overwrite,
+        )
+        logger.info(
+            "Detector-distance offset calibration report written: "
+            "output=%s",
+            args.output,
+        )
+
+
 def _resolve_output_paths(
         output_dir: Path,
         scan_id: str,
@@ -492,6 +637,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             reduce_command(args)
         elif args.command == "calibrate-beam-center":
             calibrate_beam_center_command(args)
+        elif args.command == "calibrate-detector-distance":
+            calibrate_detector_distance_command(args)
         else:
             raise ValueError(f"Unknown command: {args.command}")
     except _EXPECTED_COMMAND_ERRORS as error:

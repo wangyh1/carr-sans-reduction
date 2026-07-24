@@ -1,5 +1,6 @@
 """Tests for the production reduce-only CLI workflow."""
 
+import math
 import json
 
 import h5py
@@ -81,6 +82,64 @@ def make_beam_center_calibration_files(tmp_path):
     return input_path, instrument_path, expected_center
 
 
+def make_detector_distance_calibration_files(tmp_path):
+    detector_shape = (96, 96)
+    center = (44.2, 50.6)
+    wavelength_angstrom = 5.0
+    distance_offset_mm = 1000.0
+    motor_position_mm = 300
+    scattering_angle = 2.0 * math.asin(
+        wavelength_angstrom / (2.0 * 48.68)
+    )
+    y_pixel, x_pixel = np.indices(detector_shape)
+    radius_map_mm = np.hypot(
+        (x_pixel - center[0]) * 5.0,
+        (y_pixel - center[1]) * 5.0,
+    )
+    ring_radius_mm = (
+        motor_position_mm + distance_offset_mm
+    ) * math.tan(scattering_angle)
+    expected_counts = (
+        60.0
+        + 320.0
+        * np.exp(
+            -0.5
+            * ((radius_map_mm - ring_radius_mm) / 7.5) ** 2
+        )
+    )
+    detector_data = np.random.default_rng(30).poisson(expected_counts)
+    input_path = tmp_path / f"silver_{motor_position_mm}.txt"
+    matrix_lines = [
+        ",".join(str(value) for value in row)
+        for row in detector_data
+    ]
+    input_path.write_text(
+        "\n".join([
+            f"# motor positions = {motor_position_mm},0",
+            "# count time = 3600",
+            "# monitor counts = 1000000",
+            "################",
+            *matrix_lines,
+        ]),
+        encoding="utf-8",
+    )
+
+    instrument_path = tmp_path / "instrument.yaml"
+    instrument_path.write_text(
+        "pixel_size_x_mm: 5.0\n"
+        "pixel_size_y_mm: 5.0\n"
+        "detector_distance_offset_mm: 1000.0\n",
+        encoding="utf-8",
+    )
+    return (
+        input_path,
+        instrument_path,
+        center,
+        wavelength_angstrom,
+        distance_offset_mm,
+    )
+
+
 def read_json_dataset(archive, path):
     return json.loads(archive[path].asstr()[()])
 
@@ -115,6 +174,18 @@ def test_beam_center_parser_does_not_require_reduction_inputs(tmp_path):
 
     assert args.command == "calibrate-beam-center"
     assert args.initial_center is None
+
+
+def test_detector_distance_parser_requires_wavelength_and_fixed_center(
+        tmp_path,
+):
+    parser = build_parser()
+
+    with pytest.raises(SystemExit):
+        parser.parse_args([
+            "calibrate-detector-distance",
+            str(tmp_path / "silver.txt"),
+        ])
 
 
 def test_convert_command_has_been_removed(tmp_path):
@@ -184,7 +255,7 @@ def test_reduce_command_writes_named_user_curve_snapshot_and_logs(
         )
         assert provenance["geometry"] == {
             "beam_center_source": "detector_geometric_center",
-            "detector_distance_offset_mm": 1000.0,
+            "detector_distance_offset_mm": 689.0,
             "detector_distance_offset_source": "instrument_configuration",
         }
         resolved_config = read_json_dataset(
@@ -484,6 +555,76 @@ def test_beam_center_command_writes_yaml_report(tmp_path):
     assert report["ring_fit"]["method"] == (
         "single_ring_sector_circle_fit"
     )
+
+
+def test_detector_distance_command_prints_single_scan_yaml(
+        tmp_path,
+        capsys,
+):
+    (
+        input_path,
+        instrument_path,
+        center,
+        wavelength,
+        expected_offset,
+    ) = make_detector_distance_calibration_files(tmp_path)
+
+    exit_code = main([
+        "calibrate-detector-distance",
+        str(input_path),
+        "--wavelength",
+        str(wavelength),
+        "--beam-center",
+        str(center[0]),
+        str(center[1]),
+        "--instrument-config",
+        str(instrument_path),
+    ])
+
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    report = yaml.safe_load(captured.out)
+    assert report["calibration"]["detector_distance_offset_mm"] == (
+        pytest.approx(expected_offset, abs=1.0)
+    )
+    assert report["source"]["scan_id"] == "silver_300"
+    assert report["beam_center"]["fitted_during_distance_calibration"] is (
+        False
+    )
+    assert "Detector-distance offset calibration completed" in captured.err
+
+
+def test_detector_distance_command_writes_yaml_report(tmp_path):
+    (
+        input_path,
+        instrument_path,
+        center,
+        wavelength,
+        _,
+    ) = make_detector_distance_calibration_files(tmp_path)
+    output_path = tmp_path / "calibration" / "detector_distance.yaml"
+
+    exit_code = main([
+        "calibrate-detector-distance",
+        str(input_path),
+        "--wavelength",
+        str(wavelength),
+        "--beam-center",
+        str(center[0]),
+        str(center[1]),
+        "--instrument-config",
+        str(instrument_path),
+        "--output",
+        str(output_path),
+    ])
+
+    assert exit_code == 0
+    report = yaml.safe_load(output_path.read_text(encoding="utf-8"))
+    assert (
+        report["format"]
+        == "carr-sans-detector-distance-offset-calibration"
+    )
+    assert report["method"] == "fixed_center_single_ring_distance_fit"
 
 
 def test_verbose_file_log_contains_all_library_stage_details(tmp_path):

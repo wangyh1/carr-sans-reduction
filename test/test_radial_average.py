@@ -328,7 +328,7 @@ def test_simplified_scan_to_iq_workflow_uses_temporary_geometry(tmp_path):
         scan=scan,
         wavelength_angstrom=5.0,
     )
-    assert config.detector_distance_mm == 1500.0
+    assert config.detector_distance_mm == 1189.0
     assert config.beam_center_x_pixel == 1.5
     assert config.beam_center_y_pixel == 1.5
 
@@ -356,7 +356,7 @@ def test_simplified_scan_to_iq_workflow_uses_temporary_geometry(tmp_path):
         metadata={
             "geometry": {
                 "beam_center_source": "detector_geometric_center",
-                "detector_distance_offset_mm": 1000.0,
+                "detector_distance_offset_mm": 689.0,
                 "detector_distance_offset_source": "temporary_default",
             },
         },
@@ -369,6 +369,6 @@ def test_simplified_scan_to_iq_workflow_uses_temporary_geometry(tmp_path):
     assert curve.metadata["radial_average"]["absolute_scaled"] is False
     assert curve.metadata["geometry"] == {
         "beam_center_source": "detector_geometric_center",
-        "detector_distance_offset_mm": 1000.0,
+        "detector_distance_offset_mm": 689.0,
         "detector_distance_offset_source": "temporary_default",
     }
