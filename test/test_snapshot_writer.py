@@ -22,7 +22,7 @@ from sans_reduction.reduction import (
 )
 
 
-def make_result(*, with_empty_cell=False):
+def make_result(*, with_empty_cell=False, with_transmission=False):
     scan = Scan(
         scan_id="sample_001",
         source_file="sample_001.txt",
@@ -45,7 +45,14 @@ def make_result(*, with_empty_cell=False):
         q_bin_count=2,
         q_binning="linear",
         normalization_mode="monitor",
+        apply_transmission=with_transmission,
         subtract_empty_cell=with_empty_cell,
+        sample_transmission=(0.5 if with_transmission else None),
+        empty_cell_transmission=(
+            0.8
+            if with_transmission and with_empty_cell
+            else None
+        ),
     )
     empty_cell = None
     if with_empty_cell:
@@ -164,6 +171,10 @@ def test_snapshot_contains_inputs_config_intermediates_result_and_provenance(
             archive["intermediate/normalized_variance"][:],
             result.normalization.variance,
         )
+        assert (
+            "transmission_corrected_intensity"
+            not in archive["intermediate"]
+        )
         np.testing.assert_allclose(
             archive["intermediate/reduced_intensity"][:],
             result.reduced_intensity,
@@ -257,6 +268,56 @@ def test_snapshot_archives_applied_empty_cell_subtraction(tmp_path):
         assert provenance["reference_subtraction"][
             "empty_cell_status"
         ] == "applied"
+
+
+def test_snapshot_archives_transmission_correction_intermediates(tmp_path):
+    result = make_result(
+        with_empty_cell=True,
+        with_transmission=True,
+    )
+    output_path = tmp_path / "transmission_corrected.h5"
+
+    write_reduction_snapshot(result, output_path)
+
+    with h5py.File(output_path, "r") as archive:
+        np.testing.assert_allclose(
+            archive[
+                "intermediate/transmission_corrected_intensity"
+            ][:],
+            result.transmission_correction.intensity,
+        )
+        np.testing.assert_allclose(
+            archive[
+                "intermediate/transmission_corrected_variance"
+            ][:],
+            result.transmission_correction.variance,
+        )
+        np.testing.assert_allclose(
+            archive[
+                "intermediate/"
+                "empty_cell_transmission_corrected_intensity"
+            ][:],
+            result.empty_cell_transmission_correction.intensity,
+        )
+        np.testing.assert_allclose(
+            archive[
+                "intermediate/"
+                "empty_cell_transmission_corrected_variance"
+            ][:],
+            result.empty_cell_transmission_correction.variance,
+        )
+        sample_correction = read_json_dataset(
+            archive,
+            "intermediate/transmission_correction_json",
+        )
+        assert sample_correction["transmission"] == 0.5
+        assert sample_correction["correction_factor"] == 2.0
+        empty_correction = read_json_dataset(
+            archive,
+            "intermediate/empty_cell_transmission_correction_json",
+        )
+        assert empty_correction["transmission"] == 0.8
+        assert empty_correction["correction_factor"] == 1.25
 
 
 def test_snapshot_archives_mask_source_and_resolved_matrix(tmp_path):

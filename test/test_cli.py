@@ -601,6 +601,58 @@ def test_reduce_command_requires_empty_cell_file_when_enabled(
     assert not (output_dir / "snapshots" / "sample.h5").exists()
 
 
+def test_reduce_command_applies_and_archives_transmission_correction(
+        tmp_path
+):
+    input_path, config_path = make_reduction_files(
+        tmp_path,
+        config_extra=(
+            "apply_transmission: true\n"
+            "sample_transmission: 0.5"
+        ),
+    )
+    output_dir = tmp_path / "output"
+
+    exit_code = main([
+        "reduce",
+        str(input_path),
+        "--config",
+        str(config_path),
+        "--wavelength",
+        "6.0",
+        "--output-dir",
+        str(output_dir),
+    ])
+
+    assert exit_code == 0
+    values = np.loadtxt(
+        output_dir / "sample.dat",
+        delimiter="\t",
+        skiprows=3,
+        encoding="utf-8",
+    )
+    np.testing.assert_allclose(values[:, 1], 20.0)
+
+    with h5py.File(
+        output_dir / "snapshots" / "sample.h5",
+        "r",
+    ) as archive:
+        np.testing.assert_allclose(
+            archive[
+                "intermediate/transmission_corrected_intensity"
+            ][:],
+            20.0,
+        )
+        provenance = read_json_dataset(
+            archive,
+            "provenance/reduction_provenance_json",
+        )
+        assert provenance["transmission_correction"]["sample"] == {
+            "transmission": 0.5,
+            "correction_factor": 2.0,
+        }
+
+
 def test_reduce_command_subtracts_empty_cell_and_archives_input(tmp_path):
     input_path, config_path = make_reduction_files(
         tmp_path,

@@ -70,6 +70,8 @@ def test_reduce_scan_returns_complete_result_and_curve():
     assert result.sample_scan.scan_id == "sample_001"
     assert result.empty_cell_scan is None
     assert result.blocked_beam_scan is None
+    assert result.transmission_correction is None
+    assert result.empty_cell_transmission_correction is None
     assert result.title == "sample_001 I(Q)"
     assert result.completed_at.utcoffset() == timedelta(hours=8)
     assert curve.source_scan_id == "sample_001"
@@ -110,6 +112,39 @@ def test_pipeline_applies_configured_normalization(
     )
     assert result.normalization.intensity_unit == expected_unit
     assert result.provenance["normalization"]["mode"] == mode
+
+
+def test_pipeline_applies_sample_transmission_and_propagates_variance():
+    result = run_reduction(
+        config=make_config(
+            apply_transmission=True,
+            sample_transmission=0.5,
+        )
+    )
+
+    assert result.transmission_correction is not None
+    assert result.transmission_correction.transmission == 0.5
+    assert result.transmission_correction.correction_factor == 2.0
+    assert result.empty_cell_transmission_correction is None
+    np.testing.assert_allclose(result.reduced_intensity, 20.0)
+    np.testing.assert_allclose(result.reduced_variance, 40.0)
+    np.testing.assert_allclose(result.iq_curve.intensity, 20.0)
+    np.testing.assert_allclose(
+        result.iq_curve.uncertainty,
+        np.sqrt(40.0 / result.iq_curve.n_pixels),
+    )
+    provenance = result.provenance["transmission_correction"]
+    assert provenance["sample"] == {
+        "transmission": 0.5,
+        "correction_factor": 2.0,
+    }
+    assert provenance["empty_cell"] is None
+    assert provenance["transmission_uncertainty_model"] == (
+        "configured_values_treated_as_exact"
+    )
+    assert result.provenance["reduction_pipeline"][
+        "corrections_applied"
+    ] is True
 
 
 def test_monitor_uncertainty_combines_pixel_and_shared_scale_terms():
@@ -289,6 +324,50 @@ def test_pipeline_subtracts_empty_cell_and_adds_poisson_variances():
     ] is True
 
 
+def test_pipeline_corrects_each_scan_before_empty_cell_subtraction():
+    empty_cell = make_scan(
+        scan_id="empty",
+        detector_data=np.full((4, 4), 3, dtype=np.int64),
+    )
+
+    result = run_reduction(
+        empty_cell=empty_cell,
+        config=make_config(
+            apply_transmission=True,
+            sample_transmission=0.5,
+            subtract_empty_cell=True,
+            empty_cell_transmission=0.75,
+        ),
+    )
+
+    assert result.transmission_correction is not None
+    assert result.empty_cell_transmission_correction is not None
+    np.testing.assert_allclose(
+        result.transmission_correction.intensity,
+        20.0,
+    )
+    np.testing.assert_allclose(
+        result.empty_cell_transmission_correction.intensity,
+        4.0,
+    )
+    np.testing.assert_allclose(result.reduced_intensity, 16.0)
+    np.testing.assert_allclose(
+        result.reduced_variance,
+        10.0 / 0.5 ** 2 + 3.0 / 0.75 ** 2,
+    )
+    np.testing.assert_allclose(result.iq_curve.intensity, 16.0)
+    assert result.provenance["transmission_correction"][
+        "empty_cell"
+    ] == {
+        "transmission": 0.75,
+        "correction_factor": 1.0 / 0.75,
+    }
+    assert result.provenance["reference_subtraction"]["operation"] == (
+        "transmission_corrected_sample_minus_"
+        "transmission_corrected_empty_cell"
+    )
+
+
 def test_empty_cell_monitor_uncertainties_are_propagated_independently():
     sample = make_scan(
         detector_data=np.full((4, 4), 10, dtype=np.int64),
@@ -333,6 +412,48 @@ def test_empty_cell_monitor_uncertainties_are_propagated_independently():
         "sample_scattering",
         "empty_cell_scattering",
     }
+
+
+def test_transmission_corrected_monitor_uncertainties_use_scaled_components():
+    sample = make_scan(
+        detector_data=np.full((4, 4), 10, dtype=np.int64),
+        monitor_counts=500_000,
+    )
+    empty_cell = make_scan(
+        scan_id="empty",
+        detector_data=np.full((4, 4), 4, dtype=np.int64),
+        monitor_counts=250_000,
+    )
+
+    result = run_reduction(
+        scan=sample,
+        empty_cell=empty_cell,
+        config=make_config(
+            normalization_mode="monitor",
+            apply_transmission=True,
+            sample_transmission=0.5,
+            subtract_empty_cell=True,
+            empty_cell_transmission=0.8,
+        ),
+    )
+    curve = result.iq_curve
+
+    expected_intensity = 40.0 - 20.0
+    expected_statistical_variance = (160.0 + 100.0) / (
+        curve.n_pixels
+    )
+    expected_scale_variance = (
+        (40.0 / np.sqrt(500_000)) ** 2
+        + (20.0 / np.sqrt(250_000)) ** 2
+    )
+    np.testing.assert_allclose(curve.intensity, expected_intensity)
+    np.testing.assert_allclose(
+        curve.uncertainty,
+        np.sqrt(
+            expected_statistical_variance
+            + expected_scale_variance
+        ),
+    )
 
 
 def test_empty_cell_scans_use_their_own_count_times():
@@ -433,8 +554,6 @@ def test_reduction_inputs_rejects_invalid_masks(
         ({"subtract_dark_current": True}, "subtract_dark_current"),
         ({"apply_sensitivity": True}, "apply_sensitivity"),
         ({"apply_solid_angle": True}, "apply_solid_angle"),
-        ({"apply_transmission": True, "sample_transmission": 0.9},
-         "apply_transmission"),
         ({"apply_thickness": True, "sample_thickness_cm": 0.1},
          "apply_thickness"),
         ({"absolute_scale_method": "factor", "absolute_scale_factor": 2.0},

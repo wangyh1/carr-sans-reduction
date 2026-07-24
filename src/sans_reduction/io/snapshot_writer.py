@@ -26,7 +26,7 @@ from sans_reduction.reduction import (
 
 logger = logging.getLogger(__name__)
 
-REDUCTION_SNAPSHOT_FORMAT_VERSION = 5
+REDUCTION_SNAPSHOT_FORMAT_VERSION = 6
 _UTF8 = h5py.string_dtype(encoding="utf-8")
 
 
@@ -198,6 +198,32 @@ def _write_snapshot(
         "normalized_variance",
         result.normalization.variance,
     )
+    if result.transmission_correction is not None:
+        _write_array(
+            intermediate,
+            "transmission_corrected_intensity",
+            result.transmission_correction.intensity,
+        )
+        _write_array(
+            intermediate,
+            "transmission_corrected_variance",
+            result.transmission_correction.variance,
+        )
+        _write_json_dataset(
+            intermediate,
+            "transmission_correction_json",
+            {
+                "transmission": (
+                    result.transmission_correction.transmission
+                ),
+                "correction_factor": (
+                    result.transmission_correction.correction_factor
+                ),
+                "transmission_uncertainty_model": (
+                    "configured_values_treated_as_exact"
+                ),
+            },
+        )
     if result.empty_cell_normalization is not None:
         _write_array(
             intermediate,
@@ -229,6 +255,33 @@ def _write_snapshot(
                 "relative_scale_uncertainty": (
                     result.empty_cell_normalization
                     .relative_scale_uncertainty
+                ),
+            },
+        )
+    if result.empty_cell_transmission_correction is not None:
+        _write_array(
+            intermediate,
+            "empty_cell_transmission_corrected_intensity",
+            result.empty_cell_transmission_correction.intensity,
+        )
+        _write_array(
+            intermediate,
+            "empty_cell_transmission_corrected_variance",
+            result.empty_cell_transmission_correction.variance,
+        )
+        _write_json_dataset(
+            intermediate,
+            "empty_cell_transmission_correction_json",
+            {
+                "transmission": (
+                    result.empty_cell_transmission_correction.transmission
+                ),
+                "correction_factor": (
+                    result.empty_cell_transmission_correction
+                    .correction_factor
+                ),
+                "transmission_uncertainty_model": (
+                    "configured_values_treated_as_exact"
                 ),
             },
         )

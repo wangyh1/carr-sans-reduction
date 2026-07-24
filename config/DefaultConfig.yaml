@@ -19,7 +19,8 @@ q_binning: log
 normalization_mode: monitor
 
 # 空 Cell 扣除同时适用于规约、束流中心标定和样探距标定；
-# 启用后，相应命令必须显式提供 --empty-cell。其余校正开关仍为预留接口。
+# 启用后，相应命令必须显式提供 --empty-cell。
+# 透射率矫正已接入规约；其他校正开关仍为预留接口。
 subtract_empty_cell: true
 subtract_blocked_beam: false
 subtract_dark_current: false
@@ -29,7 +30,8 @@ apply_transmission: false
 apply_thickness: false
 absolute_scale_method: none
 
-# 可选的标量校正参数。未启用相应校正时请保持为 null。
+# 透射率矫正启用时，样品值必填；同时扣除空 Cell 时，空 Cell 值也必填。
+# 其他可选标量未启用相应校正时请保持为 null。
 sample_transmission: 0.5505
 empty_cell_transmission: 1.0000
 sample_thickness_cm: null

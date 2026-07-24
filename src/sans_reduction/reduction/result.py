@@ -14,6 +14,7 @@ from sans_reduction.models import IqCurve, Scan
 from .config import ReductionConfig
 from .normalization import NormalizationResult
 from .q_range import ResolvedQRange
+from .transmission_correction import TransmissionCorrectionResult
 
 
 @dataclass(frozen=True)
@@ -135,6 +136,12 @@ class ReductionResult:
     title: str
     completed_at: datetime
     provenance: Mapping[str, Any]
+    transmission_correction: Optional[
+        TransmissionCorrectionResult
+    ] = None
+    empty_cell_transmission_correction: Optional[
+        TransmissionCorrectionResult
+    ] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.sample_scan, ScanSnapshot):
@@ -148,6 +155,17 @@ class ReductionResult:
         if not isinstance(self.normalization, NormalizationResult):
             raise TypeError("normalization must be a NormalizationResult.")
         if (
+            self.transmission_correction is not None
+            and not isinstance(
+                self.transmission_correction,
+                TransmissionCorrectionResult,
+            )
+        ):
+            raise TypeError(
+                "transmission_correction must be a "
+                "TransmissionCorrectionResult or None."
+            )
+        if (
             self.empty_cell_normalization is not None
             and not isinstance(
                 self.empty_cell_normalization,
@@ -157,6 +175,17 @@ class ReductionResult:
             raise TypeError(
                 "empty_cell_normalization must be a "
                 "NormalizationResult or None."
+            )
+        if (
+            self.empty_cell_transmission_correction is not None
+            and not isinstance(
+                self.empty_cell_transmission_correction,
+                TransmissionCorrectionResult,
+            )
+        ):
+            raise TypeError(
+                "empty_cell_transmission_correction must be a "
+                "TransmissionCorrectionResult or None."
             )
         if not isinstance(self.q_range, ResolvedQRange):
             raise TypeError("q_range must be a ResolvedQRange.")
@@ -199,6 +228,14 @@ class ReductionResult:
             raise ValueError(
                 "normalization arrays must match raw_counts shape."
             )
+        if (
+            self.transmission_correction is not None
+            and self.transmission_correction.intensity.shape
+            != raw_counts.shape
+        ):
+            raise ValueError(
+                "transmission correction arrays must match raw_counts shape."
+            )
         if reduced_intensity.shape != raw_counts.shape:
             raise ValueError(
                 "reduced_intensity must match raw_counts shape."
@@ -218,6 +255,15 @@ class ReductionResult:
                 "empty_cell_normalization arrays must match raw_counts shape."
             )
         if (
+            self.empty_cell_transmission_correction is not None
+            and self.empty_cell_transmission_correction.intensity.shape
+            != raw_counts.shape
+        ):
+            raise ValueError(
+                "empty-cell transmission correction arrays must match "
+                "raw_counts shape."
+            )
+        if (
             (self.empty_cell_scan is None)
             != (self.empty_cell_normalization is None)
         ):
@@ -230,6 +276,41 @@ class ReductionResult:
         ):
             raise ValueError(
                 "empty-cell result state must match subtract_empty_cell."
+            )
+        if self.config.apply_transmission != (
+            self.transmission_correction is not None
+        ):
+            raise ValueError(
+                "sample transmission result state must match "
+                "apply_transmission."
+            )
+        expected_empty_cell_transmission = (
+            self.config.apply_transmission
+            and self.config.subtract_empty_cell
+        )
+        if expected_empty_cell_transmission != (
+            self.empty_cell_transmission_correction is not None
+        ):
+            raise ValueError(
+                "empty-cell transmission result state must match the "
+                "configured corrections."
+            )
+        if (
+            self.transmission_correction is not None
+            and self.transmission_correction.transmission
+            != self.config.sample_transmission
+        ):
+            raise ValueError(
+                "sample transmission result must match the configuration."
+            )
+        if (
+            self.empty_cell_transmission_correction is not None
+            and self.empty_cell_transmission_correction.transmission
+            != self.config.empty_cell_transmission
+        ):
+            raise ValueError(
+                "empty-cell transmission result must match the "
+                "configuration."
             )
         if len(q_bin_edges) != self.config.q_bin_count + 1:
             raise ValueError(

@@ -7,9 +7,9 @@
 当前 pipeline 只完成：
 
 ```text
-样品原始计数 ─→ 泊松方差 ─→ 独立归一化 ─┐
-                                             ├→ 可选空 Cell 扣除
-空 Cell 计数 ─→ 泊松方差 ─→ 独立归一化 ─┘
+样品原始计数 ─→ 泊松方差 ─→ 独立归一化 ─→ 可选 I/T ─┐
+                                                         ├→ 可选空 Cell 扣除
+空 Cell 计数 ─→ 泊松方差 ─→ 独立归一化 ─→ 可选 I/T ─┘
 → q-map
 → 可选有效像素 mask
 → mask 后的 q 范围和 bin edges
@@ -20,14 +20,14 @@
 以下功能仍不参与计算：
 
 - dark current、探测器灵敏度和立体角校正；
-- 透射率、厚度校正；
+- 厚度校正；
 - blocked beam 扣除；
 - 绝对强度标定；
 - q 分辨率及 `Sigma Q`。
 
-配置中启用未实现步骤，或向 pipeline 传入 blocked beam 测量，都会抛出 `NotImplementedError`。
-独立的直射束透射率测量已经实现，但计算结果尚未作为矫正因子接入该
-pipeline。
+配置中启用未实现步骤，或向 pipeline 传入 blocked beam 测量，都会抛出
+`NotImplementedError`。透射率测量和归约矫正均已实现，但测量报告不会
+自动改写归约配置，审核后的标量仍需显式写入 YAML。
 
 ## 2. 模块结构
 
@@ -58,6 +58,7 @@ src/sans_reduction/
     ├── radial_average.py
     ├── reference_subtraction.py
     ├── result.py
+    ├── transmission_correction.py
     └── pipeline.py
 ```
 
@@ -108,6 +109,7 @@ pipeline 返回一个不可变的 [`ReductionResult`](../src/sans_reduction/redu
 - 完整 `ReductionConfig`；
 - `raw_counts` 和泊松 `raw_variance`；
 - 样品及可选空 Cell 的 `NormalizationResult`；
+- 可选样品及空 Cell `TransmissionCorrectionResult`；
 - 最终 `reduced_intensity` 和 `reduced_variance`；
 - 最终只读 `valid_pixel_mask`；
 - `q_map`、`ResolvedQRange` 和 `q_bin_edges`；
@@ -136,11 +138,12 @@ result = reduce_scan(
 3. 将有限、非负探测器数据复制为 `float64 raw_counts`；
 4. 令 `raw_variance = raw_counts`，采用独立泊松像素方差；
 5. 分别对样品和可选空 Cell 调用 `normalize_detector_data()`；
-6. 启用时调用 `subtract_empty_cell()`，强度相减、独立像素方差相加；
-7. 调用 `calculate_q_map()`；
-8. 使用有效像素 mask 调用 `resolve_q_range()` 和 `create_q_bin_edges()`；
-9. 使用同一 mask 调用 `radial_average()`，分别传播样品和空 Cell 的 monitor 相关尺度误差；
-10. 生成一次北京时间完成时间并构建 `ReductionResult`。
+6. 启用透射率矫正时，分别调用 `apply_transmission_correction()`；
+7. 启用空 Cell 扣除时，强度相减、独立像素方差相加；
+8. 调用 `calculate_q_map()`；
+9. 使用有效像素 mask 调用 `resolve_q_range()` 和 `create_q_bin_edges()`；
+10. 使用同一 mask 调用 `radial_average()`，分别传播样品和空 Cell 的 monitor 相关尺度误差；
+11. 生成一次北京时间完成时间并构建 `ReductionResult`。
 
 ### 4.1 归一化
 
@@ -150,7 +153,24 @@ result = reduce_scan(
 
 强度乘 `scale`，独立像素方差乘 `scale²`。monitor 分母的共享泊松不确定度单独记录为 `1/sqrt(monitor_counts)`，径向平均时作为相关尺度项合并，避免把同一分母误当作独立像素噪声。
 
-### 4.2 q-map 与 q 范围
+### 4.2 透射率矫正
+
+[`apply_transmission_correction()`](../src/sans_reduction/reduction/transmission_correction.py)
+作用于已经归一化的二维数据：
+
+```text
+I_corrected = I_normalized / T
+V_corrected = V_normalized / T²
+```
+
+启用 `apply_transmission` 时必须提供正且有限的 `sample_transmission`。
+如果还启用 `subtract_empty_cell`，也必须提供
+`empty_cell_transmission`；样品和空 Cell 分别使用各自的标量，矫正后
+才相减。当前 `ReductionConfig` 没有透射率不确定度字段，因此 `T` 被视为
+精确量。monitor 的相对尺度不确定度在乘以 `1/T` 后保持不变，径向平均
+使用矫正后的样品和空 Cell 强度分别传播。
+
+### 4.3 q-map 与 q 范围
 
 q-map 使用波长、样品到探测器距离、像素尺寸和束流中心计算每个像素的散射矢量模。像素坐标遵循 NumPy 的 `detector_data[y, x]`。
 
@@ -158,7 +178,7 @@ q-map 使用波长、样品到探测器距离、像素尺寸和束流中心计�
 手动 `q_min` 或 `q_max` 必须落在 mask 后的自动覆盖范围内，不会被静默
 裁剪。bin edges 可为线性或对数。
 
-### 4.3 径向平均
+### 4.4 径向平均
 
 当前支持有效像素 mask，但不使用加权平均。mask 只参与像素选择，不修改
 任何二维强度或方差数组。每个非空 bin 保存：
@@ -170,7 +190,7 @@ q-map 使用波长、样品到探测器距离、像素尺寸和束流中心计�
 
 空 bin 从最终 `IqCurve` 删除。尚无 q-resolution 模型，因此不生成 `Sigma Q`。
 
-### 4.4 Mask 定义
+### 4.5 Mask 定义
 
 `read_mask_definition()` 严格读取版本化 YAML，生成不可变
 `MaskDefinition`；`compile_valid_pixel_mask()` 根据样品探测器尺寸生成
@@ -236,6 +256,10 @@ output/snapshots/<sample_scan_id>.h5
 │   ├── raw_variance
 │   ├── normalized_intensity
 │   ├── normalized_variance
+│   ├── transmission_corrected_intensity [optional]
+│   ├── transmission_corrected_variance [optional]
+│   ├── transmission_correction_json [optional]
+│   ├── empty_cell_transmission_corrected_* [optional]
 │   ├── valid_pixel_mask
 │   ├── q_map
 │   ├── q_bin_edges
@@ -278,22 +302,26 @@ output/snapshots/<id>.h5
 
 规约成功后先写详细快照，再写体积小且结构简单的用户曲线。两个 Writer 都先完成临时文件，再原子替换最终路径。
 
-## 8. 空 Cell 扣除与参考信号扩展点
+## 8. 透射率矫正、空 Cell 扣除与参考信号扩展点
 
 当前空 Cell 扣除顺序为：
 
 ```text
-sample raw counts ─→ independent normalization ─┐
-                                                ├→ sample - empty Cell
-empty Cell counts ─→ independent normalization ─┘
+sample raw counts ─→ independent normalization ─→ optional / T_sample ─┐
+                                                                       ├→ sample - empty Cell
+empty Cell counts ─→ independent normalization ─→ optional / T_empty ─┘
 ```
 
-样品与空 Cell 使用各自的 monitor counts 或计数时间。逐像素强度相减，两个独立泊松方差相加；monitor 分母引入的相关尺度误差在径向平均时分别传播。透射率和厚度校正尚未混入此步骤。
+样品与空 Cell 使用各自的 monitor counts 或计数时间，以及各自的透射率。
+矫正后的逐像素强度相减，两个独立且经过 `1/T²` 缩放的泊松方差相加；
+monitor 分母引入的相关尺度误差在径向平均时分别传播。厚度校正尚未混入
+此步骤。
 
 - CLI 使用 `--empty-cell FILE` 提供背景文件；
 - `subtract_empty_cell: true` 与 `empty_cell_scattering` 必须同时存在；
 - 样品和空 Cell 探测器矩阵形状必须一致；
-- HDF5 保存空 Cell 原始数据、归一化结果、最终扣除矩阵和 `subtraction_status=applied`；
+- HDF5 保存空 Cell 原始数据、归一化结果、可选透射率矫正中间量、最终
+  扣除矩阵和 `subtraction_status=applied`；
 - blocked beam 仍保留组和 `subtraction_status=not_implemented`。
 
 提供 blocked beam scan 或启用对应开关仍会立即失败。
@@ -350,8 +378,8 @@ sans-reduce calculate-transmission direct.txt transmitted.txt `
 
 配置文件在该命令中只提供 `normalization_mode`。生成报告不会自动改写
 配置；审核后的 `transmission.value` 可作为 `sample_transmission` 或
-`empty_cell_transmission`。当前简化规约仍拒绝 `apply_transmission`，
-透射率计算与矫正接入是两个独立边界。
+`empty_cell_transmission`。将 `apply_transmission` 设为 `true` 后，
+归约会读取这些标量，并按第 4.2 节的规则在空 Cell 扣除之前矫正二维数据。
 
 ## 10. 束流中心标定
 

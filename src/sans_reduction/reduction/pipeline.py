@@ -22,20 +22,23 @@ from .q_range import (
 from .radial_average import radial_average
 from .reference_subtraction import subtract_empty_cell
 from .result import ReductionInputs, ReductionResult, ScanSnapshot
+from .transmission_correction import (
+    TransmissionCorrectionResult,
+    apply_transmission_correction,
+)
 
 
 logger = logging.getLogger(__name__)
 
 _BEIJING_TIMEZONE = timezone(timedelta(hours=8))
 
-SIMPLIFIED_PIPELINE_VERSION = 3
+SIMPLIFIED_PIPELINE_VERSION = 4
 
 _UNSUPPORTED_CORRECTION_FLAGS = (
     "subtract_blocked_beam",
     "subtract_dark_current",
     "apply_sensitivity",
     "apply_solid_angle",
-    "apply_transmission",
     "apply_thickness",
 )
 
@@ -53,11 +56,12 @@ def reduce_scan(
     monitor/time/none normalization, calculates the detector q-map, resolves
     q-bin edges, and performs optionally masked unweighted radial averaging.
 
-    Empty-cell subtraction is supported after independently normalizing the
-    sample and reference scans.  The valid-pixel mask affects q coverage and
-    radial averaging without modifying detector arrays.  Other scientific
-    corrections and absolute scaling remain outside this simplified pipeline;
-    enabling their config flags raises ``NotImplementedError``.
+    Transmission correction is applied independently to normalized sample
+    and empty-cell data before optional empty-cell subtraction.  The
+    valid-pixel mask affects q coverage and radial averaging without modifying
+    detector arrays.  Other scientific corrections and absolute scaling
+    remain outside this simplified pipeline; enabling their config flags
+    raises ``NotImplementedError``.
     """
 
     _validate_inputs(inputs, config, metadata)
@@ -95,9 +99,28 @@ def reduce_scan(
         normalized.intensity_unit,
     )
 
+    transmission_correction = None
+    working_sample_intensity = normalized.intensity
+    working_sample_variance = normalized.variance
+    if config.apply_transmission:
+        transmission_correction = apply_transmission_correction(
+            normalized.intensity,
+            normalized.variance,
+            transmission=config.sample_transmission,
+        )
+        working_sample_intensity = transmission_correction.intensity
+        working_sample_variance = transmission_correction.variance
+        logger.debug(
+            "Sample transmission correction completed: "
+            "transmission=%.12g correction_factor=%.12g",
+            transmission_correction.transmission,
+            transmission_correction.correction_factor,
+        )
+
     empty_cell_normalization = None
-    reduced_intensity = normalized.intensity
-    reduced_variance = normalized.variance
+    empty_cell_transmission_correction = None
+    reduced_intensity = working_sample_intensity
+    reduced_variance = working_sample_variance
     scale_uncertainty_components = None
     relative_scale_uncertainty = (
         normalized.relative_scale_uncertainty
@@ -115,20 +138,54 @@ def reduce_scan(
             monitor_counts=empty_cell_scan.monitor_counts,
             count_time_seconds=empty_cell_scan.count_time,
         )
-        subtraction = subtract_empty_cell(
-            normalized,
-            empty_cell_normalization,
-        )
-        reduced_intensity = subtraction.intensity
-        reduced_variance = subtraction.variance
+        working_empty_cell_intensity = empty_cell_normalization.intensity
+        working_empty_cell_variance = empty_cell_normalization.variance
+        if config.apply_transmission:
+            empty_cell_transmission_correction = (
+                apply_transmission_correction(
+                    empty_cell_normalization.intensity,
+                    empty_cell_normalization.variance,
+                    transmission=config.empty_cell_transmission,
+                )
+            )
+            working_empty_cell_intensity = (
+                empty_cell_transmission_correction.intensity
+            )
+            working_empty_cell_variance = (
+                empty_cell_transmission_correction.variance
+            )
+            logger.debug(
+                "Empty-cell transmission correction completed: "
+                "transmission=%.12g correction_factor=%.12g",
+                empty_cell_transmission_correction.transmission,
+                empty_cell_transmission_correction.correction_factor,
+            )
+
+        if config.apply_transmission:
+            (
+                reduced_intensity,
+                reduced_variance,
+            ) = _subtract_independent_signals(
+                working_sample_intensity,
+                working_sample_variance,
+                working_empty_cell_intensity,
+                working_empty_cell_variance,
+            )
+        else:
+            subtraction = subtract_empty_cell(
+                normalized,
+                empty_cell_normalization,
+            )
+            reduced_intensity = subtraction.intensity
+            reduced_variance = subtraction.variance
         relative_scale_uncertainty = 0.0
         scale_uncertainty_components = {
             "sample_scattering": (
-                normalized.intensity,
+                working_sample_intensity,
                 normalized.relative_scale_uncertainty,
             ),
             "empty_cell_scattering": (
-                -empty_cell_normalization.intensity,
+                -working_empty_cell_intensity,
                 empty_cell_normalization.relative_scale_uncertainty,
             ),
         }
@@ -165,7 +222,11 @@ def reduce_scan(
         scan=scan,
         config=config,
         normalized=normalized,
+        transmission_correction=transmission_correction,
         empty_cell_normalization=empty_cell_normalization,
+        empty_cell_transmission_correction=(
+            empty_cell_transmission_correction
+        ),
         empty_cell_scan_id=(
             None
             if inputs.empty_cell_scattering is None
@@ -204,7 +265,11 @@ def reduce_scan(
         raw_counts=raw_counts,
         raw_variance=raw_variance,
         normalization=normalized,
+        transmission_correction=transmission_correction,
         empty_cell_normalization=empty_cell_normalization,
+        empty_cell_transmission_correction=(
+            empty_cell_transmission_correction
+        ),
         reduced_intensity=reduced_intensity,
         reduced_variance=reduced_variance,
         q_map=q_map,
@@ -322,6 +387,26 @@ def _as_poisson_counts(
     return counts
 
 
+def _subtract_independent_signals(
+        sample_intensity: np.ndarray,
+        sample_variance: np.ndarray,
+        empty_cell_intensity: np.ndarray,
+        empty_cell_variance: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Subtract two already-corrected signals and add their variances."""
+
+    with np.errstate(over="ignore", invalid="ignore"):
+        intensity = sample_intensity - empty_cell_intensity
+        variance = sample_variance + empty_cell_variance
+    if not np.all(np.isfinite(intensity)) or not np.all(
+            np.isfinite(variance)
+    ):
+        raise ValueError(
+            "empty-cell subtraction produced non-finite values."
+        )
+    return intensity, variance
+
+
 def _reject_unsupported_corrections(config: ReductionConfig) -> None:
     """Reject enabled operations that this pipeline cannot perform yet."""
 
@@ -346,7 +431,11 @@ def _build_metadata(
         scan: Scan,
         config: ReductionConfig,
         normalized: NormalizationResult,
+        transmission_correction: Optional[TransmissionCorrectionResult],
         empty_cell_normalization: Optional[NormalizationResult],
+        empty_cell_transmission_correction: Optional[
+            TransmissionCorrectionResult
+        ],
         empty_cell_scan_id: Optional[str],
         q_range: ResolvedQRange,
         q_bin_edges: np.ndarray,
@@ -367,7 +456,9 @@ def _build_metadata(
         "raw_variance_model": "poisson_counts",
         "detector_shape": list(scan.detector_shape),
         "mask_applied": bool(np.any(~valid_pixel_mask)),
-        "corrections_applied": config.subtract_empty_cell,
+        "corrections_applied": (
+            config.subtract_empty_cell or config.apply_transmission
+        ),
         "absolute_scaled": False,
     }
     result["reduction_config"] = asdict(config)
@@ -402,6 +493,40 @@ def _build_metadata(
                 empty_cell_normalization.relative_scale_uncertainty
             ),
         }
+    if transmission_correction is not None:
+        result["transmission_correction"] = {
+            "operation": (
+                "normalized_intensity_divided_by_transmission"
+            ),
+            "application_order": (
+                "per_scan_before_optional_empty_cell_subtraction"
+            ),
+            "sample": {
+                "transmission": transmission_correction.transmission,
+                "correction_factor": (
+                    transmission_correction.correction_factor
+                ),
+            },
+            "empty_cell": (
+                None
+                if empty_cell_transmission_correction is None
+                else {
+                    "transmission": (
+                        empty_cell_transmission_correction.transmission
+                    ),
+                    "correction_factor": (
+                        empty_cell_transmission_correction.correction_factor
+                    ),
+                }
+            ),
+            "pixel_variance_model": (
+                "divide_independent_pixel_variance_by_"
+                "transmission_squared"
+            ),
+            "transmission_uncertainty_model": (
+                "configured_values_treated_as_exact"
+            ),
+        }
     result["reference_subtraction"] = {
         "empty_cell_is_background": True,
         "empty_cell_status": (
@@ -415,12 +540,22 @@ def _build_metadata(
             else empty_cell_scan_id
         ),
         "operation": (
-            "normalized_sample_minus_normalized_empty_cell"
+            (
+                "transmission_corrected_sample_minus_"
+                "transmission_corrected_empty_cell"
+                if config.apply_transmission
+                else "normalized_sample_minus_normalized_empty_cell"
+            )
             if empty_cell_normalization is not None
             else None
         ),
         "pixel_variance_model": (
-            "sum_of_independent_scaled_poisson_variances"
+            (
+                "sum_of_independent_transmission_scaled_"
+                "poisson_variances"
+                if config.apply_transmission
+                else "sum_of_independent_scaled_poisson_variances"
+            )
             if empty_cell_normalization is not None
             else None
         ),

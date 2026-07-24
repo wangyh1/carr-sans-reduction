@@ -10,6 +10,10 @@ from .reference_subtraction import (
     EmptyCellSubtractionResult,
     subtract_empty_cell,
 )
+from .transmission_correction import (
+    TransmissionCorrectionResult,
+    apply_transmission_correction,
+)
 from .normalization import (
     MONITOR_REFERENCE_COUNTS,
     TIME_REFERENCE_SECONDS,
@@ -35,6 +39,8 @@ __all__ = [
     "SIMPLIFIED_PIPELINE_VERSION",
     "ScanSnapshot",
     "TIME_REFERENCE_SECONDS",
+    "TransmissionCorrectionResult",
+    "apply_transmission_correction",
     "calculate_q_map",
     "compile_valid_pixel_mask",
     "create_q_bin_edges",

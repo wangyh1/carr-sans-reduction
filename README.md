@@ -2,16 +2,16 @@
 
 将 CARR 堆 SANS 谱仪产生的 ASCII 原始探测器数据规约为一维 `I(q)` 曲线，并同时保存可追溯的开发快照。
 
-当前版本已经走通有效像素 mask、空 Cell 扣除、无其他科学校正、无绝对
-强度标定的简化流程。结果适合开发验证，尚不能直接作为正式实验结论或
-发表数据。
+当前版本已经走通有效像素 mask、透射率矫正、空 Cell 扣除、无其他科学
+校正、无绝对强度标定的简化流程。结果适合开发验证，尚不能直接作为正式
+实验结论或发表数据。
 
 ## 当前流程
 
 ```text
-样品散射 ASCII ─→ 原始计数及泊松方差 ─→ 独立归一化 ─┐
-                                                        ├→ 可选空 Cell 扣除
-空 Cell ASCII ───→ 原始计数及泊松方差 ─→ 独立归一化 ─┘
+样品散射 ASCII ─→ 原始计数及泊松方差 ─→ 独立归一化 ─→ 可选 I/T ─┐
+                                                                    ├→ 可选空 Cell 扣除
+空 Cell ASCII ───→ 原始计数及泊松方差 ─→ 独立归一化 ─→ 可选 I/T ─┘
   → YAML 配置解析
   → q-map
   → 可选有效像素 mask
@@ -29,6 +29,7 @@
 - 基于探测器几何的 q-map；
 - 自动 q 覆盖范围及手动 q 边界；
 - 按百万 monitor 计数、按一小时或不归一化；
+- 样品与空 Cell 独立透射率矫正及方差传播；
 - 独立归一化后的空 Cell/背景扣除及方差传播；
 - 由移开 beamstop 的直射束和透射束计算样品或空 Cell 透射率；
 - 基于单个强衍射环的束流中心标定；
@@ -37,8 +38,8 @@
 - 完整 `ReductionResult` 及双结果输出；
 - `reduce` CLI 与分级日志。
 
-尚未实现：暗计数、灵敏度、立体角、归约中的透射率矫正、样品厚度、blocked beam
-扣除以及绝对强度标定。相关配置一旦启用会明确失败，不会被静默忽略。
+尚未实现：暗计数、灵敏度、立体角、样品厚度、blocked beam 扣除以及绝对
+强度标定。相关配置一旦启用会明确失败，不会被静默忽略。
 
 ## 安装
 
@@ -172,8 +173,27 @@ ROI 检测先用 `3×3` 中值滤波抑制孤立热像素，再做默认
 报告默认受保护。
 
 报告中的 `transmission.value` 可审核后写入配置的 `sample_transmission`
-或 `empty_cell_transmission`。透射率的计算已经实现，但
-`apply_transmission: true` 对应的归约矫正仍未接入简化 pipeline。
+或 `empty_cell_transmission`。归约中启用样品透射率矫正：
+
+```yaml
+apply_transmission: true
+sample_transmission: 0.82
+```
+
+如果还启用空 Cell 扣除，必须同时配置空 Cell 透射率：
+
+```yaml
+apply_transmission: true
+sample_transmission: 0.82
+subtract_empty_cell: true
+empty_cell_transmission: 0.96
+```
+
+归约先分别归一化样品和空 Cell，再对每个扫描执行
+`I_corrected = I_normalized / T` 和
+`V_corrected = V_normalized / T²`，最后才做空 Cell 相减。当前配置只保存
+透射率标量，因此归约将该值视为精确量，不额外传播透射率测量不确定度；
+monitor 分母的相关尺度误差仍会在径向平均中分别传播。
 
 束流中心标定不需要波长或样探距，但必须显式指定提供像素尺寸的配置：
 
@@ -262,7 +282,8 @@ Q                   I(Q)                Sigma I(Q)
 - 样品及可选空 Cell `Scan` 的全部字段和原始探测器矩阵；
 - 原始 ASCII、所选配置 YAML 和可选 mask 的原文、路径、大小和 SHA-256；
 - 完整解析后的 `ReductionConfig`；
-- 原始计数、原始方差、样品与空 Cell 的归一化结果，以及扣除后的二维强度和方差；
+- 原始计数、原始方差、样品与空 Cell 的归一化结果、可选透射率矫正
+  中间量，以及扣除后的二维强度和方差；
 - 有效像素矩阵、q-map、解析后的 q 范围、q bin edges；
 - 最终 q、I、dI、`n_pixels`；
 - 规约完成时间、CLI 参数、软件版本和完整 provenance；
@@ -373,8 +394,10 @@ print(
 `valid_pixel_mask` 中 `True` 表示有效像素。它只限制 q 覆盖和径向平均，
 不会把原始、归一化或扣除后的二维数组改成零或 `NaN`。
 `empty_cell_scattering` 就是背景，不存在另一套独立“背景”输入。启用
-`subtract_empty_cell` 时必须提供该输入；样品和空 Cell 会分别归一化，再
-逐像素相减并传播独立泊松方差。`blocked_beam` 仍是未实现的预留接口。
+`apply_transmission` 时样品归一化结果除以 `sample_transmission`；若同时
+启用 `subtract_empty_cell`，空 Cell 归一化结果也除以
+`empty_cell_transmission`，再逐像素相减并传播独立泊松方差。
+`blocked_beam` 仍是未实现的预留接口。
 
 更详细的数据契约与 HDF5 结构见 [`docs/developer-guide.md`](docs/developer-guide.md)。
 
