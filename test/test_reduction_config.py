@@ -33,6 +33,7 @@ def test_valid_minimal_config():
     assert config.q_bin_count == 128
     assert config.q_binning == "log"
     assert config.normalization_mode == "monitor"
+    assert config.auto_mask_beamstop is False
     assert config.subtract_dark_current is False
     assert config.absolute_scale_method == "none"
     assert config.sample_transmission is None
@@ -191,6 +192,7 @@ def test_choice_fields_must_be_strings(field_name):
 @pytest.mark.parametrize(
     "field_name",
     [
+        "auto_mask_beamstop",
         "subtract_blocked_beam",
         "subtract_dark_current",
         "apply_sensitivity",

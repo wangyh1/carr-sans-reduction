@@ -1,5 +1,10 @@
 """Core configuration and algorithms for SANS reduction."""
 
+from .beamstop_mask import (
+    BeamstopDetectionError,
+    BeamstopMaskResult,
+    detect_beamstop_mask,
+)
 from .config import ReductionConfig
 from .mask import (
     MaskDefinition,
@@ -27,6 +32,8 @@ from .radial_average import radial_average
 from .result import ReductionInputs, ReductionResult, ScanSnapshot
 
 __all__ = [
+    "BeamstopDetectionError",
+    "BeamstopMaskResult",
     "MONITOR_REFERENCE_COUNTS",
     "MaskDefinition",
     "MaskRegion",
@@ -44,6 +51,7 @@ __all__ = [
     "calculate_q_map",
     "compile_valid_pixel_mask",
     "create_q_bin_edges",
+    "detect_beamstop_mask",
     "normalize_detector_data",
     "radial_average",
     "reduce_scan",

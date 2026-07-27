@@ -11,6 +11,7 @@ import numpy as np
 
 from sans_reduction.models import Scan
 
+from .beamstop_mask import BeamstopMaskResult, detect_beamstop_mask
 from .config import ReductionConfig
 from .normalization import NormalizationResult, normalize_detector_data
 from .q_mapping import calculate_q_map
@@ -32,7 +33,7 @@ logger = logging.getLogger(__name__)
 
 _BEIJING_TIMEZONE = timezone(timedelta(hours=8))
 
-SIMPLIFIED_PIPELINE_VERSION = 4
+SIMPLIFIED_PIPELINE_VERSION = 5
 
 _UNSUPPORTED_CORRECTION_FLAGS = (
     "subtract_blocked_beam",
@@ -53,15 +54,17 @@ def reduce_scan(
 
     This entry point initializes independent pixel variance with the raw
     non-negative counts (a Poisson model), applies the configured
-    monitor/time/none normalization, calculates the detector q-map, resolves
-    q-bin edges, and performs optionally masked unweighted radial averaging.
+    monitor/time/none normalization, optionally detects the beamstop shadow,
+    calculates the detector q-map, resolves q-bin edges, and performs
+    optionally masked unweighted radial averaging.
 
     Transmission correction is applied independently to normalized sample
     and empty-cell data before optional empty-cell subtraction.  The
-    valid-pixel mask affects q coverage and radial averaging without modifying
-    detector arrays.  Other scientific corrections and absolute scaling
-    remain outside this simplified pipeline; enabling their config flags
-    raises ``NotImplementedError``.
+    The configured and automatic beamstop masks are combined before q-range
+    resolution.  The final valid-pixel mask affects q coverage and radial
+    averaging without modifying detector arrays.  Other scientific
+    corrections and absolute scaling remain outside this simplified
+    pipeline; enabling their config flags raises ``NotImplementedError``.
     """
 
     _validate_inputs(inputs, config, metadata)
@@ -69,7 +72,7 @@ def reduce_scan(
     _reject_unsupported_corrections(config)
     scan = inputs.sample_scattering
     mask_provided = inputs.valid_pixel_mask is not None
-    valid_pixel_mask = (
+    configured_valid_pixel_mask = (
         np.ones(scan.detector_shape, dtype=np.bool_)
         if inputs.valid_pixel_mask is None
         else inputs.valid_pixel_mask.copy()
@@ -198,6 +201,29 @@ def reduce_scan(
             empty_cell_normalization.scale_factor,
         )
 
+    beamstop_detection = None
+    valid_pixel_mask = configured_valid_pixel_mask.copy()
+    if config.auto_mask_beamstop:
+        beamstop_detection = detect_beamstop_mask(
+            reduced_intensity,
+            reduced_variance,
+            beam_center_x_pixel=config.beam_center_x_pixel,
+            beam_center_y_pixel=config.beam_center_y_pixel,
+            configured_valid_pixel_mask=configured_valid_pixel_mask,
+        )
+        valid_pixel_mask &= ~beamstop_detection.beamstop_mask
+        if not np.any(valid_pixel_mask):
+            raise ValueError(
+                "beamstop shadow mask excludes every detector pixel."
+            )
+        logger.debug(
+            "Automatic beamstop mask detected: pixels=%d "
+            "radius_pixels=%.6g contrast_sigma=%.6g",
+            beamstop_detection.masked_pixel_count,
+            beamstop_detection.detected_radius_pixels,
+            beamstop_detection.contrast_sigma,
+        )
+
     q_map = calculate_q_map(raw_counts.shape, config)
     logger.debug(
         "Detector q-map calculated: q_min=%.12g q_max=%.12g",
@@ -234,8 +260,10 @@ def reduce_scan(
         ),
         q_range=q_range,
         q_bin_edges=q_bin_edges,
+        configured_valid_pixel_mask=configured_valid_pixel_mask,
         valid_pixel_mask=valid_pixel_mask,
         mask_provided=mask_provided,
+        beamstop_detection=beamstop_detection,
         metadata=metadata,
     )
 
@@ -260,7 +288,9 @@ def reduce_scan(
             else ScanSnapshot.from_scan(inputs.empty_cell_scattering)
         ),
         blocked_beam_scan=None,
+        configured_valid_pixel_mask=configured_valid_pixel_mask,
         valid_pixel_mask=valid_pixel_mask,
+        beamstop_detection=beamstop_detection,
         config=config,
         raw_counts=raw_counts,
         raw_variance=raw_variance,
@@ -439,8 +469,10 @@ def _build_metadata(
         empty_cell_scan_id: Optional[str],
         q_range: ResolvedQRange,
         q_bin_edges: np.ndarray,
+        configured_valid_pixel_mask: np.ndarray,
         valid_pixel_mask: np.ndarray,
         mask_provided: bool,
+        beamstop_detection: Optional[BeamstopMaskResult],
         metadata: Optional[Mapping[str, Any]],
 ) -> dict:
     """Return caller metadata extended with authoritative provenance."""
@@ -480,6 +512,26 @@ def _build_metadata(
         "valid_pixel_count": valid_pixel_count,
         "masked_pixel_count": int(
             valid_pixel_mask.size - valid_pixel_count
+        ),
+    }
+    configured_valid_count = int(
+        np.count_nonzero(configured_valid_pixel_mask)
+    )
+    result["beamstop_shadow_mask"] = {
+        "enabled": config.auto_mask_beamstop,
+        "status": (
+            "applied"
+            if beamstop_detection is not None
+            else "not_requested"
+        ),
+        "configured_valid_pixel_count": configured_valid_count,
+        "configured_masked_pixel_count": int(
+            configured_valid_pixel_mask.size - configured_valid_count
+        ),
+        "detection": (
+            None
+            if beamstop_detection is None
+            else beamstop_detection.to_metadata()
         ),
     }
     if empty_cell_normalization is not None:
@@ -560,6 +612,11 @@ def _build_metadata(
             else None
         ),
         "blocked_beam_status": "not_implemented",
+        "beamstop_shadow_mask_status": (
+            "applied"
+            if beamstop_detection is not None
+            else "not_requested"
+        ),
     }
     result["q_range"] = {
         **asdict(q_range),

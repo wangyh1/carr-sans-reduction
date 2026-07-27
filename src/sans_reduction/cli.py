@@ -473,13 +473,15 @@ def reduce_command(args: argparse.Namespace) -> None:
     )
     logger.info(
         "Configuration resolved: normalization=%s q_binning=%s "
-        "q_bins=%d distance_mm=%.6g beam_center=(%.6g, %.6g)",
+        "q_bins=%d distance_mm=%.6g beam_center=(%.6g, %.6g) "
+        "auto_mask_beamstop=%s",
         config.normalization_mode,
         config.q_binning,
         config.q_bin_count,
         config.detector_distance_mm,
         config.beam_center_x_pixel,
         config.beam_center_y_pixel,
+        config.auto_mask_beamstop,
     )
 
     result = reduce_scan(
@@ -498,6 +500,14 @@ def reduce_command(args: argparse.Namespace) -> None:
         ),
     )
     curve = result.iq_curve
+    if result.beamstop_detection is not None:
+        logger.info(
+            "Beamstop shadow masked: pixels=%d radius_pixels=%.3f "
+            "contrast_sigma=%.3f",
+            result.beamstop_detection.masked_pixel_count,
+            result.beamstop_detection.detected_radius_pixels,
+            result.beamstop_detection.contrast_sigma,
+        )
     logger.info(
         "Reduction completed: scan_id=%s q_points=%d "
         "q_range=[%.8g, %.8g] intensity_unit=%s completed_at=%s",

@@ -36,6 +36,7 @@ class ReductionConfig:
 
     normalization_mode: str = "monitor"
 
+    auto_mask_beamstop: bool = False
     subtract_blocked_beam: bool = False
     subtract_dark_current: bool = False
     apply_sensitivity: bool = False
@@ -64,6 +65,7 @@ class ReductionConfig:
         "factor",
     })
     _BOOLEAN_FIELDS: ClassVar[tuple] = (
+        "auto_mask_beamstop",
         "subtract_blocked_beam",
         "subtract_dark_current",
         "apply_sensitivity",

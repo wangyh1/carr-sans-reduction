@@ -20,13 +20,15 @@ normalization_mode: monitor
 
 # 空 Cell 扣除同时适用于规约、束流中心标定和样探距标定；
 # 启用后，相应命令必须显式提供 --empty-cell。
-# 透射率矫正已接入规约；其他校正开关仍为预留接口。
+# 自动 beamstop mask 在空 Cell 扣除后从束芯暗区自适应识别，不需要直径、
+# 搜索半径或阈值参数。透射率矫正已接入规约；其他校正开关仍为预留接口。
 subtract_empty_cell: true
+auto_mask_beamstop: true
 subtract_blocked_beam: false
 subtract_dark_current: false
 apply_sensitivity: false
 apply_solid_angle: false
-apply_transmission: false
+apply_transmission: true
 apply_thickness: false
 absolute_scale_method: none
 

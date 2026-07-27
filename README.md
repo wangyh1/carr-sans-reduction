@@ -2,9 +2,9 @@
 
 将 CARR 堆 SANS 谱仪产生的 ASCII 原始探测器数据规约为一维 `I(q)` 曲线，并同时保存可追溯的开发快照。
 
-当前版本已经走通有效像素 mask、透射率矫正、空 Cell 扣除、无其他科学
-校正、无绝对强度标定的简化流程。结果适合开发验证，尚不能直接作为正式
-实验结论或发表数据。
+当前版本已经走通有效像素 mask、透射率矫正、空 Cell 扣除、beamstop
+阴影自动 mask、无其他科学校正、无绝对强度标定的简化流程。结果适合
+开发验证，尚不能直接作为正式实验结论或发表数据。
 
 ## 当前流程
 
@@ -13,10 +13,10 @@
                                                                     ├→ 可选空 Cell 扣除
 空 Cell ASCII ───→ 原始计数及泊松方差 ─→ 独立归一化 ─→ 可选 I/T ─┘
   → YAML 配置解析
+  → 可选 beamstop 阴影自动检测并与配置 mask 合并
   → q-map
-  → 可选有效像素 mask
-  → mask 后的自动 q 范围及手动边界解析
-  → mask 后的无权径向平均
+  → 最终 mask 后的自动 q 范围及手动边界解析
+  → 最终 mask 后的无权径向平均
   → ReductionResult
        ├─ output/<scan_id>.dat
        └─ output/snapshots/<scan_id>.h5
@@ -35,11 +35,12 @@
 - 基于单个强衍射环的束流中心标定；
 - 使用该探测器位置对应束心的单扫描样探距电机偏移标定；
 - 版本化 YAML mask 解析、有效像素编译及 mask 后的径向平均；
+- 无需 beamstop 直径、搜索半径或阈值输入的束挡阴影自动 mask；
 - 完整 `ReductionResult` 及双结果输出；
 - `reduce` CLI 与分级日志。
 
-尚未实现：暗计数、灵敏度、立体角、样品厚度、blocked beam 扣除以及绝对
-强度标定。相关配置一旦启用会明确失败，不会被静默忽略。
+尚未实现：暗计数、灵敏度、立体角、样品厚度、独立 blocked-beam 测量
+数值扣除以及绝对强度标定。相关配置一旦启用会明确失败，不会被静默忽略。
 
 ## 安装
 
@@ -123,6 +124,29 @@ regions:
 
 当前 schema 支持 `rectangle` 和 `edge`。未知字段、重复键、重复区域名、
 越界坐标和不匹配的探测器尺寸都会被拒绝，不会自动裁剪。
+
+规约可在空 Cell 扣除之后自动识别束芯周围的低强度 beamstop 阴影：
+
+```yaml
+auto_mask_beamstop: true
+```
+
+算法从束流中心附近的最多 `3×3` seed 开始，逐像素扩大检测窗口；每个窗口
+使用数据自身的 Otsu 阈值，只保留与束芯相连、被高强度像素环包围且连续
+两次扩窗保持稳定的暗连通域。检测窗口最多扩大到束芯内接探测器半径的一半，
+防止把大尺度散射起伏误认成束挡。检测结果填孔、闭运算并向外安全膨胀一个
+像素。无需配置 beamstop 直径、搜索半径、seed 半径或阈值。阴影不显著时
+规约会明确失败，不会静默猜测或退回原 mask。
+
+概念上的无效区域并集按有效 mask 语义实现为：
+
+```text
+final_valid_mask
+  = configured_valid_mask AND NOT beamstop_shadow_mask
+```
+
+自动检测只生成 mask，不修改扣除后的二维强度或方差。`subtract_blocked_beam`
+仍保留给未来独立 blocked-beam 测量的数值扣除，不控制本功能。
 
 空 Cell 扣除需要先在所选配置 YAML 中设置：
 
@@ -284,7 +308,8 @@ Q                   I(Q)                Sigma I(Q)
 - 完整解析后的 `ReductionConfig`；
 - 原始计数、原始方差、样品与空 Cell 的归一化结果、可选透射率矫正
   中间量，以及扣除后的二维强度和方差；
-- 有效像素矩阵、q-map、解析后的 q 范围、q bin edges；
+- 配置有效像素矩阵、自动 beamstop 阴影矩阵、最终有效像素矩阵、q-map、
+  解析后的 q 范围、q bin edges；
 - 最终 q、I、dI、`n_pixels`；
 - 规约完成时间、CLI 参数、软件版本和完整 provenance；
 - 空 Cell/背景扣除状态和 blocked beam 预留接口状态。
@@ -316,7 +341,7 @@ detector_distance_mm
   = scan.motor_positions[0] + detector_distance_offset_mm
 ```
 
-开发示例配置中的偏移量当前为 `689 mm`。可使用
+开发示例配置中的偏移量当前为 `688 mm`。可使用
 `calibrate-detector-distance` 生成审核用偏移标定报告，再由管理员将审核值
 写入实际使用的配置。束流中心省略时使用像素中心坐标系下的探测器几何
 中心；日常实验应优先使用 `calibrate-beam-center` 的结果显式覆盖。
@@ -391,8 +416,11 @@ print(
 )
 ```
 
-`valid_pixel_mask` 中 `True` 表示有效像素。它只限制 q 覆盖和径向平均，
-不会把原始、归一化或扣除后的二维数组改成零或 `NaN`。
+`valid_pixel_mask` 中 `True` 表示有效像素。启用自动 beamstop mask 后，
+结果中的 `configured_valid_pixel_mask` 保存调用方 mask，
+`beamstop_detection.beamstop_mask` 以 `True` 表示自动阴影，
+`valid_pixel_mask` 保存两者合并后的最终有效像素。mask 只限制 q 覆盖和
+径向平均，不会把原始、归一化或扣除后的二维数组改成零或 `NaN`。
 `empty_cell_scattering` 就是背景，不存在另一套独立“背景”输入。启用
 `apply_transmission` 时样品归一化结果除以 `sample_transmission`；若同时
 启用 `subtract_empty_cell`，空 Cell 归一化结果也除以

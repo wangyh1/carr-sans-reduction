@@ -184,6 +184,24 @@ def test_snapshot_contains_inputs_config_intermediates_result_and_provenance(
             result.reduced_variance,
         )
         np.testing.assert_array_equal(
+            archive["intermediate/configured_valid_pixel_mask"][:],
+            result.configured_valid_pixel_mask,
+        )
+        assert archive[
+            "intermediate/configured_valid_pixel_mask"
+        ].attrs["semantics"] == "true_is_valid"
+        np.testing.assert_array_equal(
+            archive["intermediate/beamstop_shadow_mask"][:],
+            np.zeros(result.valid_pixel_mask.shape, dtype=np.bool_),
+        )
+        assert archive["intermediate/beamstop_shadow_mask"].attrs[
+            "semantics"
+        ] == "true_is_beamstop_shadow"
+        assert read_json_dataset(
+            archive,
+            "intermediate/beamstop_detection_json",
+        ) is None
+        np.testing.assert_array_equal(
             archive["intermediate/valid_pixel_mask"][:],
             result.valid_pixel_mask,
         )
@@ -393,6 +411,71 @@ def test_snapshot_archives_mask_source_and_resolved_matrix(tmp_path):
             "configuration/resolved_mask_definition_json",
         )
         assert resolved_mask == mask_definition.to_dict()
+
+
+def test_snapshot_separates_configured_beamstop_and_final_masks(tmp_path):
+    shape = (64, 64)
+    center = (31.5, 31.5)
+    y_indices, x_indices = np.indices(shape, dtype=np.float64)
+    distance = np.hypot(
+        x_indices - center[0],
+        y_indices - center[1],
+    )
+    counts = np.full(shape, 100, dtype=np.int64)
+    counts[distance <= 5.5] = 2
+    configured_mask = np.ones(shape, dtype=np.bool_)
+    configured_mask[:, 5] = False
+    scan = Scan(
+        scan_id="beamstop",
+        motor_positions=(500, 0),
+        count_time=1,
+        monitor_counts=1,
+        detector_data=counts,
+    )
+    config = ReductionConfig(
+        wavelength_angstrom=6.0,
+        detector_distance_mm=1_500.0,
+        beam_center_x_pixel=center[0],
+        beam_center_y_pixel=center[1],
+        q_bin_count=4,
+        q_binning="linear",
+        normalization_mode="none",
+        auto_mask_beamstop=True,
+    )
+    result = reduce_scan(
+        ReductionInputs(
+            scan,
+            valid_pixel_mask=configured_mask,
+        ),
+        config,
+    )
+    output_path = tmp_path / "beamstop.h5"
+
+    write_reduction_snapshot(result, output_path)
+
+    with h5py.File(output_path, "r") as archive:
+        np.testing.assert_array_equal(
+            archive["intermediate/configured_valid_pixel_mask"][:],
+            configured_mask,
+        )
+        np.testing.assert_array_equal(
+            archive["intermediate/beamstop_shadow_mask"][:],
+            result.beamstop_detection.beamstop_mask,
+        )
+        np.testing.assert_array_equal(
+            archive["intermediate/valid_pixel_mask"][:],
+            result.valid_pixel_mask,
+        )
+        detection = read_json_dataset(
+            archive,
+            "intermediate/beamstop_detection_json",
+        )
+        assert detection["method"] == "adaptive_central_dark_component"
+        assert detection["masked_pixel_count"] == int(
+            np.count_nonzero(
+                archive["intermediate/beamstop_shadow_mask"][:]
+            )
+        )
 
 
 def test_snapshot_allows_omitted_source_documents_for_library_use(tmp_path):

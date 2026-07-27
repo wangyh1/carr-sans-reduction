@@ -11,6 +11,7 @@ import numpy as np
 
 from sans_reduction.models import IqCurve, Scan
 
+from .beamstop_mask import BeamstopMaskResult
 from .config import ReductionConfig
 from .normalization import NormalizationResult
 from .q_range import ResolvedQRange
@@ -23,8 +24,9 @@ class ReductionInputs:
 
     Empty-cell scattering is the supported background measurement.
     ``valid_pixel_mask`` uses ``True`` for pixels included in q coverage and
-    radial averaging.  Blocked-beam input remains reserved for a later
-    correction stage.
+    radial averaging.  Automatic beamstop shadow detection does not require
+    another scan.  ``blocked_beam`` remains reserved for a later numerical
+    background-subtraction stage.
     """
 
     sample_scattering: Scan
@@ -121,7 +123,9 @@ class ReductionResult:
     sample_scan: ScanSnapshot
     empty_cell_scan: Optional[ScanSnapshot]
     blocked_beam_scan: Optional[ScanSnapshot]
+    configured_valid_pixel_mask: np.ndarray
     valid_pixel_mask: np.ndarray
+    beamstop_detection: Optional[BeamstopMaskResult]
     config: ReductionConfig
     raw_counts: np.ndarray
     raw_variance: np.ndarray
@@ -152,6 +156,13 @@ class ReductionResult:
                 raise TypeError(f"{name} must be a ScanSnapshot or None.")
         if not isinstance(self.config, ReductionConfig):
             raise TypeError("config must be a ReductionConfig.")
+        if (
+            self.beamstop_detection is not None
+            and not isinstance(self.beamstop_detection, BeamstopMaskResult)
+        ):
+            raise TypeError(
+                "beamstop_detection must be a BeamstopMaskResult or None."
+            )
         if not isinstance(self.normalization, NormalizationResult):
             raise TypeError("normalization must be a NormalizationResult.")
         if (
@@ -207,6 +218,10 @@ class ReductionResult:
             "valid_pixel_mask",
             self.valid_pixel_mask,
         )
+        configured_valid_pixel_mask = _readonly_boolean_array(
+            "configured_valid_pixel_mask",
+            self.configured_valid_pixel_mask,
+        )
         q_bin_edges = _readonly_array(
             "q_bin_edges", self.q_bin_edges, 1
         )
@@ -220,9 +235,42 @@ class ReductionResult:
             raise ValueError(
                 "valid_pixel_mask must have the same shape as raw_counts."
             )
+        if configured_valid_pixel_mask.shape != raw_counts.shape:
+            raise ValueError(
+                "configured_valid_pixel_mask must have the same shape as "
+                "raw_counts."
+            )
         if not np.any(valid_pixel_mask):
             raise ValueError(
                 "valid_pixel_mask must retain at least one pixel."
+            )
+        if not np.any(configured_valid_pixel_mask):
+            raise ValueError(
+                "configured_valid_pixel_mask must retain at least one pixel."
+            )
+        if self.config.auto_mask_beamstop != (
+            self.beamstop_detection is not None
+        ):
+            raise ValueError(
+                "beamstop detection result state must match "
+                "auto_mask_beamstop."
+            )
+        expected_valid_mask = configured_valid_pixel_mask.copy()
+        if self.beamstop_detection is not None:
+            if (
+                self.beamstop_detection.beamstop_mask.shape
+                != raw_counts.shape
+            ):
+                raise ValueError(
+                    "beamstop mask must have the same shape as raw_counts."
+                )
+            expected_valid_mask &= ~(
+                self.beamstop_detection.beamstop_mask
+            )
+        if not np.array_equal(valid_pixel_mask, expected_valid_mask):
+            raise ValueError(
+                "valid_pixel_mask must be the intersection of the "
+                "configured mask and inverse beamstop mask."
             )
         if self.normalization.intensity.shape != raw_counts.shape:
             raise ValueError(
@@ -345,6 +393,11 @@ class ReductionResult:
             reduced_variance,
         )
         object.__setattr__(self, "q_map", q_map)
+        object.__setattr__(
+            self,
+            "configured_valid_pixel_mask",
+            configured_valid_pixel_mask,
+        )
         object.__setattr__(
             self,
             "valid_pixel_mask",

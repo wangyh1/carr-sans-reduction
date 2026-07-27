@@ -26,7 +26,7 @@ from sans_reduction.reduction import (
 
 logger = logging.getLogger(__name__)
 
-REDUCTION_SNAPSHOT_FORMAT_VERSION = 6
+REDUCTION_SNAPSHOT_FORMAT_VERSION = 7
 _UTF8 = h5py.string_dtype(encoding="utf-8")
 
 
@@ -58,11 +58,15 @@ def write_reduction_snapshot(
     if mask_definition is not None:
         compiled_mask = compile_valid_pixel_mask(
             mask_definition,
-            detector_shape=result.valid_pixel_mask.shape,
+            detector_shape=result.configured_valid_pixel_mask.shape,
         )
-        if not np.array_equal(compiled_mask, result.valid_pixel_mask):
+        if not np.array_equal(
+            compiled_mask,
+            result.configured_valid_pixel_mask,
+        ):
             raise ValueError(
-                "mask_definition does not match result.valid_pixel_mask."
+                "mask_definition does not match "
+                "result.configured_valid_pixel_mask."
             )
     if command_line is not None and (
         isinstance(command_line, (str, bytes))
@@ -294,6 +298,39 @@ def _write_snapshot(
         intermediate,
         "reduced_variance",
         result.reduced_variance,
+    )
+    _write_array(
+        intermediate,
+        "configured_valid_pixel_mask",
+        result.configured_valid_pixel_mask,
+    )
+    intermediate["configured_valid_pixel_mask"].attrs["semantics"] = (
+        "true_is_valid"
+    )
+    beamstop_mask = (
+        np.zeros(
+            result.configured_valid_pixel_mask.shape,
+            dtype=np.bool_,
+        )
+        if result.beamstop_detection is None
+        else result.beamstop_detection.beamstop_mask
+    )
+    _write_array(
+        intermediate,
+        "beamstop_shadow_mask",
+        beamstop_mask,
+    )
+    intermediate["beamstop_shadow_mask"].attrs["semantics"] = (
+        "true_is_beamstop_shadow"
+    )
+    _write_json_dataset(
+        intermediate,
+        "beamstop_detection_json",
+        (
+            None
+            if result.beamstop_detection is None
+            else result.beamstop_detection.to_metadata()
+        ),
     )
     _write_array(
         intermediate,

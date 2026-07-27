@@ -10,10 +10,11 @@
 样品原始计数 ─→ 泊松方差 ─→ 独立归一化 ─→ 可选 I/T ─┐
                                                          ├→ 可选空 Cell 扣除
 空 Cell 计数 ─→ 泊松方差 ─→ 独立归一化 ─→ 可选 I/T ─┘
+→ 可选 beamstop 阴影自动 mask
 → q-map
-→ 可选有效像素 mask
-→ mask 后的 q 范围和 bin edges
-→ mask 后的无权径向平均
+→ 配置 mask 与自动 mask 合并
+→ 最终 mask 后的 q 范围和 bin edges
+→ 最终 mask 后的无权径向平均
 → I(q)
 ```
 
@@ -21,7 +22,7 @@
 
 - dark current、探测器灵敏度和立体角校正；
 - 厚度校正；
-- blocked beam 扣除；
+- 独立 blocked-beam 测量的数值扣除；
 - 绝对强度标定；
 - q 分辨率及 `Sigma Q`。
 
@@ -51,6 +52,7 @@ src/sans_reduction/
 │   └── snapshot_writer.py
 └── reduction/
     ├── config.py
+    ├── beamstop_mask.py
     ├── mask.py
     ├── normalization.py
     ├── q_mapping.py
@@ -111,7 +113,8 @@ pipeline 返回一个不可变的 [`ReductionResult`](../src/sans_reduction/redu
 - 样品及可选空 Cell 的 `NormalizationResult`；
 - 可选样品及空 Cell `TransmissionCorrectionResult`；
 - 最终 `reduced_intensity` 和 `reduced_variance`；
-- 最终只读 `valid_pixel_mask`；
+- 配置 `configured_valid_pixel_mask`、可选 `BeamstopMaskResult` 和最终只读
+  `valid_pixel_mask`；
 - `q_map`、`ResolvedQRange` 和 `q_bin_edges`；
 - 最终 `IqCurve`；
 - 标题和唯一一次生成的带时区完成时间；
@@ -140,10 +143,13 @@ result = reduce_scan(
 5. 分别对样品和可选空 Cell 调用 `normalize_detector_data()`；
 6. 启用透射率矫正时，分别调用 `apply_transmission_correction()`；
 7. 启用空 Cell 扣除时，强度相减、独立像素方差相加；
-8. 调用 `calculate_q_map()`；
-9. 使用有效像素 mask 调用 `resolve_q_range()` 和 `create_q_bin_edges()`；
-10. 使用同一 mask 调用 `radial_average()`，分别传播样品和空 Cell 的 monitor 相关尺度误差；
-11. 生成一次北京时间完成时间并构建 `ReductionResult`。
+8. 启用 `auto_mask_beamstop` 时，在扣除后的二维强度上自适应检测束芯暗
+   连通域，并与配置有效像素 mask 合并；
+9. 调用 `calculate_q_map()`；
+10. 使用最终 mask 调用 `resolve_q_range()` 和 `create_q_bin_edges()`；
+11. 使用同一最终 mask 调用 `radial_average()`，分别传播样品和空 Cell 的
+    monitor 相关尺度误差；
+12. 生成一次北京时间完成时间并构建 `ReductionResult`。
 
 ### 4.1 归一化
 
@@ -197,6 +203,32 @@ q-map 使用波长、样品到探测器距离、像素尺寸和束流中心计�
 `True = 有效` 的二维矩阵。当前支持包含端点的 `rectangle` 和指定宽度的
 `edge`，所有启用区域取并集。解析器拒绝重复键、未知字段、重复区域名、
 越界坐标、无效边缘宽度和探测器尺寸不匹配，不兼容旧式布尔矩阵文件。
+
+### 4.6 Beamstop 阴影自动 mask
+
+`auto_mask_beamstop: true` 启用无仪器尺寸参数的
+`detect_beamstop_mask()`。检测在空 Cell 扣除后、q-map 之前执行：
+
+1. 对 `reduced_intensity` 做仅供检测使用的 `3×3` 中值滤波；
+2. 从束流中心附近的自动 seed 开始逐像素扩大圆形窗口；
+3. 每个窗口从有效像素自身计算 Otsu 阈值；
+4. 对低强度像素开闭运算、填孔，并选择与 seed 相交的八连通域；
+5. 要求候选不接触窗口边界、外侧高强度像素比例至少为 75%、阴影和外环
+   差异至少为 `5σ`，且连续两次扩窗面积保持稳定；
+6. 窗口最大只扩展到束芯内接探测器半径的一半，防止大尺度散射起伏被当作
+   beamstop；
+7. 对结果向外膨胀一个像素作为边缘安全量。
+
+这些是固定算法契约，不是需要用户输入的仪器参数。检测失败会抛出
+`BeamstopDetectionError`。最终 mask 为：
+
+```text
+valid_pixel_mask
+  = configured_valid_pixel_mask AND NOT beamstop_shadow_mask
+```
+
+三个 mask 在 `ReductionResult` 和 HDF5 中分别保存。原始、归一化及扣除后
+的二维强度和方差均不会因 mask 被改成零或 `NaN`。
 
 ## 5. 用户 `.dat` 契约
 
@@ -260,6 +292,9 @@ output/snapshots/<sample_scan_id>.h5
 │   ├── transmission_corrected_variance [optional]
 │   ├── transmission_correction_json [optional]
 │   ├── empty_cell_transmission_corrected_* [optional]
+│   ├── configured_valid_pixel_mask
+│   ├── beamstop_shadow_mask
+│   ├── beamstop_detection_json
 │   ├── valid_pixel_mask
 │   ├── q_map
 │   ├── q_bin_edges

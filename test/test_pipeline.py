@@ -8,6 +8,7 @@ import pytest
 
 from sans_reduction.models import Scan
 from sans_reduction.reduction import (
+    BeamstopDetectionError,
     SIMPLIFIED_PIPELINE_VERSION,
     ReductionConfig,
     ReductionInputs,
@@ -88,7 +89,10 @@ def test_reduce_scan_returns_complete_result_and_curve():
     np.testing.assert_array_equal(result.reduced_variance, 10.0)
     assert result.raw_counts.flags.writeable is False
     assert result.q_map.flags.writeable is False
+    assert result.configured_valid_pixel_mask.flags.writeable is False
     assert result.valid_pixel_mask.flags.writeable is False
+    assert result.beamstop_detection is None
+    assert np.all(result.configured_valid_pixel_mask)
     assert np.all(result.valid_pixel_mask)
 
 
@@ -226,6 +230,82 @@ def test_pipeline_applies_mask_to_q_coverage_and_radial_average():
     assert radial_metadata["mask_applied"] is True
     assert radial_metadata["valid_pixel_count"] == 12
     assert radial_metadata["masked_pixel_count"] == 4
+
+
+def test_pipeline_auto_masks_beamstop_after_empty_cell_subtraction():
+    shape = (64, 64)
+    center = (31.5, 31.5)
+    y_indices, x_indices = np.indices(shape, dtype=np.float64)
+    distance = np.hypot(
+        x_indices - center[0],
+        y_indices - center[1],
+    )
+    sample_counts = np.full(shape, 120, dtype=np.int64)
+    sample_counts[distance <= 5.5] = 5
+    empty_counts = np.full(shape, 20, dtype=np.int64)
+    empty_counts[distance <= 5.5] = 5
+    configured_mask = np.ones(shape, dtype=np.bool_)
+    configured_mask[:, 5] = False
+
+    result = run_reduction(
+        scan=make_scan(detector_data=sample_counts),
+        empty_cell=make_scan(
+            scan_id="empty",
+            detector_data=empty_counts,
+        ),
+        valid_pixel_mask=configured_mask,
+        config=make_config(
+            beam_center_x_pixel=center[0],
+            beam_center_y_pixel=center[1],
+            q_bin_count=6,
+            subtract_empty_cell=True,
+            auto_mask_beamstop=True,
+        ),
+    )
+
+    assert result.beamstop_detection is not None
+    np.testing.assert_allclose(
+        result.reduced_intensity[distance <= 5.5],
+        0.0,
+    )
+    np.testing.assert_allclose(
+        result.reduced_intensity[distance > 5.5],
+        100.0,
+    )
+    np.testing.assert_array_equal(
+        result.configured_valid_pixel_mask,
+        configured_mask,
+    )
+    expected_final = (
+        configured_mask
+        & ~result.beamstop_detection.beamstop_mask
+    )
+    np.testing.assert_array_equal(result.valid_pixel_mask, expected_final)
+    assert not np.any(result.valid_pixel_mask[distance <= 5.5])
+    assert not np.any(result.valid_pixel_mask[:, 5])
+    assert result.provenance["beamstop_shadow_mask"]["status"] == "applied"
+    assert result.provenance["reference_subtraction"][
+        "beamstop_shadow_mask_status"
+    ] == "applied"
+    assert result.provenance["mask"]["valid_pixel_count"] == int(
+        np.count_nonzero(expected_final)
+    )
+
+
+def test_pipeline_fails_when_enabled_beamstop_shadow_is_not_detectable():
+    scan = make_scan(
+        detector_data=np.full((64, 64), 10, dtype=np.int64),
+    )
+
+    with pytest.raises(BeamstopDetectionError, match="no stable"):
+        run_reduction(
+            scan=scan,
+            config=make_config(
+                beam_center_x_pixel=31.5,
+                beam_center_y_pixel=31.5,
+                auto_mask_beamstop=True,
+            ),
+        )
 
 
 def test_reduction_inputs_detaches_mask_from_caller():
