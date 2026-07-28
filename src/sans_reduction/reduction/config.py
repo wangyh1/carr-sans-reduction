@@ -47,7 +47,7 @@ class ReductionConfig:
 
     sample_transmission: Optional[float] = None
     empty_cell_transmission: Optional[float] = None
-    sample_thickness_cm: Optional[float] = None
+    sample_thickness_mm: Optional[float] = None
     absolute_scale_factor: Optional[float] = None
 
     _Q_BINNING_MODES: ClassVar[FrozenSet[str]] = frozenset({
@@ -127,7 +127,7 @@ class ReductionConfig:
             "empty_cell_transmission", self.empty_cell_transmission
         )
         sample_thickness = self._as_optional_positive_float(
-            "sample_thickness_cm", self.sample_thickness_cm
+            "sample_thickness_mm", self.sample_thickness_mm
         )
         absolute_scale_factor = self._as_optional_positive_float(
             "absolute_scale_factor", self.absolute_scale_factor
@@ -172,7 +172,8 @@ class ReductionConfig:
             )
         if self.apply_thickness and sample_thickness is None:
             raise ValueError(
-                "sample_thickness_cm is required when apply_thickness is enabled."
+                "sample_thickness_mm is required when apply_thickness is "
+                "enabled."
             )
         if absolute_scale_method == "factor" and absolute_scale_factor is None:
             raise ValueError(
@@ -195,7 +196,7 @@ class ReductionConfig:
             "absolute_scale_method": absolute_scale_method,
             "sample_transmission": sample_transmission,
             "empty_cell_transmission": empty_cell_transmission,
-            "sample_thickness_cm": sample_thickness,
+            "sample_thickness_mm": sample_thickness,
             "absolute_scale_factor": absolute_scale_factor,
         }
         for field_name, value in normalized_values.items():

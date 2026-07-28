@@ -26,7 +26,7 @@ from sans_reduction.reduction import (
 
 logger = logging.getLogger(__name__)
 
-REDUCTION_SNAPSHOT_FORMAT_VERSION = 8
+REDUCTION_SNAPSHOT_FORMAT_VERSION = 9
 _UTF8 = h5py.string_dtype(encoding="utf-8")
 
 
@@ -39,6 +39,10 @@ def write_reduction_snapshot(
         config_path: Optional[Union[str, Path]] = None,
         mask_input_path: Optional[Union[str, Path]] = None,
         mask_definition: Optional[MaskDefinition] = None,
+        resolved_mask_mapping: Optional[Mapping[str, Any]] = None,
+        source_document_groups: Optional[
+            Mapping[str, Sequence[Union[str, Path]]]
+        ] = None,
         command_line: Optional[Sequence[str]] = None,
         overwrite: bool = False,
 ) -> None:
@@ -68,6 +72,14 @@ def write_reduction_snapshot(
                 "mask_definition does not match "
                 "result.configured_valid_pixel_mask."
             )
+    if (
+        resolved_mask_mapping is not None
+        and not isinstance(resolved_mask_mapping, Mapping)
+    ):
+        raise TypeError("resolved_mask_mapping must be a mapping or None.")
+    normalized_document_groups = _as_source_document_groups(
+        source_document_groups
+    )
     if command_line is not None and (
         isinstance(command_line, (str, bytes))
         or not isinstance(command_line, Sequence)
@@ -116,6 +128,8 @@ def write_reduction_snapshot(
                 result,
                 source_paths=source_paths,
                 mask_definition=mask_definition,
+                resolved_mask_mapping=resolved_mask_mapping,
+                source_document_groups=normalized_document_groups,
                 command_line=command_line,
             )
             archive.flush()
@@ -132,6 +146,8 @@ def _write_snapshot(
         *,
         source_paths: Mapping[str, Optional[Path]],
         mask_definition: Optional[MaskDefinition],
+        resolved_mask_mapping: Optional[Mapping[str, Any]],
+        source_document_groups: Mapping[str, tuple[Path, ...]],
         command_line: Optional[Sequence[str]],
 ) -> None:
     """Populate one already-open HDF5 archive."""
@@ -170,6 +186,15 @@ def _write_snapshot(
     documents = inputs.create_group("source_documents", track_order=True)
     for name, source_path in source_paths.items():
         _write_source_document(documents, name, source_path)
+    groups = documents.create_group("groups", track_order=True)
+    for role, paths in source_document_groups.items():
+        role_group = groups.create_group(role, track_order=True)
+        for index, source_path in enumerate(paths):
+            _write_source_document(
+                role_group,
+                f"{index:04d}",
+                source_path,
+            )
 
     configuration = archive.create_group(
         "configuration", track_order=True
@@ -183,9 +208,13 @@ def _write_snapshot(
         configuration,
         "resolved_mask_definition_json",
         (
-            None
-            if mask_definition is None
-            else mask_definition.to_dict()
+            (
+                None
+                if mask_definition is None
+                else mask_definition.to_dict()
+            )
+            if resolved_mask_mapping is None
+            else resolved_mask_mapping
         ),
     )
 
@@ -358,6 +387,45 @@ def _write_snapshot(
                 ),
                 "transmission_uncertainty_model": (
                     "configured_values_treated_as_exact"
+                ),
+            },
+        )
+    if result.thickness_correction is not None:
+        _write_array(
+            intermediate,
+            "thickness_normalized_intensity",
+            result.thickness_correction.intensity,
+        )
+        intermediate["thickness_normalized_intensity"].attrs["unit"] = (
+            result.thickness_correction.intensity_unit
+        )
+        _write_array(
+            intermediate,
+            "thickness_normalized_variance",
+            result.thickness_correction.variance,
+        )
+        intermediate["thickness_normalized_variance"].attrs["unit"] = (
+            f"{result.thickness_correction.intensity_unit}^2"
+        )
+        _write_json_dataset(
+            intermediate,
+            "thickness_correction_json",
+            {
+                "sample_thickness_mm": (
+                    result.thickness_correction.sample_thickness_mm
+                ),
+                "correction_factor_per_mm": (
+                    result.thickness_correction.correction_factor_per_mm
+                ),
+                "input_intensity_unit": (
+                    result.thickness_correction.input_intensity_unit
+                ),
+                "output_intensity_unit": (
+                    result.thickness_correction.intensity_unit
+                ),
+                "variance_model": (
+                    "input_variance_divided_by_"
+                    "sample_thickness_mm_squared"
                 ),
             },
         )
@@ -624,6 +692,48 @@ def _as_optional_file(
     if not path.is_file():
         raise ValueError(f"Source document path is not a file: {path}")
     return path
+
+
+def _as_source_document_groups(
+        value: Optional[
+            Mapping[str, Sequence[Union[str, Path]]]
+        ],
+) -> dict[str, tuple[Path, ...]]:
+    """Validate optional role-grouped source documents."""
+
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping):
+        raise TypeError(
+            "source_document_groups must be a mapping or None."
+        )
+    result = {}
+    for role, paths in value.items():
+        if not isinstance(role, str) or not role:
+            raise ValueError(
+                "source document group names must be non-empty strings."
+            )
+        if "/" in role:
+            raise ValueError(
+                "source document group names must not contain '/'."
+            )
+        if (
+            isinstance(paths, (str, bytes))
+            or not isinstance(paths, Sequence)
+        ):
+            raise TypeError(
+                f"source document group {role!r} must be a sequence."
+            )
+        resolved = tuple(
+            _as_optional_file(path, f"source_document_groups[{role!r}]")
+            for path in paths
+        )
+        if any(path is None for path in resolved):
+            raise TypeError(
+                f"source document group {role!r} must not contain None."
+            )
+        result[role] = resolved
+    return result
 
 
 def _validate_destination(path: Path, overwrite: bool) -> None:

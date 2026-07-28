@@ -36,5 +36,5 @@ absolute_scale_method: none
 # 其他可选标量未启用相应校正时请保持为 null。
 sample_transmission: 0.5505
 empty_cell_transmission: 1.0000
-sample_thickness_cm: null
+sample_thickness_mm: null
 absolute_scale_factor: null

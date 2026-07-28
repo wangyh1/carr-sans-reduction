@@ -11,6 +11,7 @@ from typing import Any, Dict, Optional, Tuple, Union
 import yaml
 
 from sans_reduction.models import Scan
+from sans_reduction.models.workflow import BatchConfig, InstrumentConfig
 from sans_reduction.reduction import ReductionConfig
 
 
@@ -197,6 +198,74 @@ def read_reduction_config(
     return config
 
 
+def resolve_workflow_reduction_config(
+        *,
+        instrument: InstrumentConfig,
+        batch: BatchConfig,
+        scan: Scan,
+        wavelength_angstrom: Real,
+        sample_thickness_mm: Real,
+        sample_transmission: Optional[Real] = None,
+        empty_cell_transmission: Optional[Real] = None,
+) -> ReductionConfig:
+    """Resolve one measurement from the three-level workflow configuration."""
+
+    if not isinstance(instrument, InstrumentConfig):
+        raise TypeError("instrument must be an InstrumentConfig.")
+    if not isinstance(batch, BatchConfig):
+        raise TypeError("batch must be a BatchConfig.")
+    if not isinstance(scan, Scan):
+        raise TypeError("scan must be a Scan.")
+    if batch.instrument_id != instrument.instrument_id:
+        raise ValueError(
+            "batch instrument_id must match the instrument configuration."
+        )
+    if scan.detector_shape != instrument.detector_shape:
+        raise ValueError(
+            "sample detector shape does not match the instrument "
+            f"configuration: sample={scan.detector_shape}, "
+            f"instrument={instrument.detector_shape}."
+        )
+    if (
+        scan.motor_positions is None
+        or not isinstance(scan.motor_positions, tuple)
+        or len(scan.motor_positions) != 2
+        or any(
+            isinstance(position, bool)
+            or not isinstance(position, Integral)
+            for position in scan.motor_positions
+        )
+    ):
+        raise ValueError(
+            "sample scattering data header must contain exactly two integer "
+            "motor positions in millimetres."
+        )
+    motor_position = int(scan.motor_positions[0])
+    beam_center_x, beam_center_y = instrument.beam_center_for(
+        motor_position
+    )
+    values = batch.reduction_values()
+    values.update({
+        "wavelength_angstrom": wavelength_angstrom,
+        "detector_distance_mm": (
+            motor_position + instrument.detector_distance_offset_mm
+        ),
+        "beam_center_x_pixel": beam_center_x,
+        "beam_center_y_pixel": beam_center_y,
+        "pixel_size_x_mm": instrument.pixel_size_x_mm,
+        "pixel_size_y_mm": instrument.pixel_size_y_mm,
+        "sample_transmission": sample_transmission,
+        "empty_cell_transmission": empty_cell_transmission,
+        "sample_thickness_mm": sample_thickness_mm,
+    })
+    try:
+        return ReductionConfig(**values)
+    except (TypeError, ValueError) as error:
+        raise type(error)(
+            f"Invalid resolved workflow reduction configuration: {error}"
+        ) from error
+
+
 def _validate_input_fields(values: Mapping, source: Any) -> None:
     unknown_fields = set(values) - _INPUT_FIELDS
     if unknown_fields:
@@ -268,4 +337,5 @@ def _geometric_beam_center(scan: Scan) -> Tuple[float, float]:
 __all__ = [
     "read_config_mapping",
     "read_reduction_config",
+    "resolve_workflow_reduction_config",
 ]

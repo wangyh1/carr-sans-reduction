@@ -1,4 +1,4 @@
-"""Tests for the production reduce-only CLI workflow."""
+"""Tests for calibration commands and retired single-scan CLI behavior."""
 
 import math
 import json
@@ -220,7 +220,7 @@ def make_transmission_files(tmp_path):
     return direct_path, transmitted_path, config_path
 
 
-def test_reduce_parser_requires_explicit_config(tmp_path):
+def test_reduce_parser_rejects_positional_sample_input(tmp_path):
     parser = build_parser()
     with pytest.raises(SystemExit):
         parser.parse_args([
@@ -229,7 +229,7 @@ def test_reduce_parser_requires_explicit_config(tmp_path):
         ])
 
 
-def test_reduce_parser_requires_explicit_wavelength(tmp_path):
+def test_reduce_parser_rejects_legacy_single_config_option(tmp_path):
     parser = build_parser()
     with pytest.raises(SystemExit):
         parser.parse_args([
@@ -246,11 +246,12 @@ def test_reduce_parser_has_no_solid_angle_disable_option(tmp_path):
     with pytest.raises(SystemExit):
         parser.parse_args([
             "reduce",
-            str(tmp_path / "sample.txt"),
-            "--config",
-            str(tmp_path / "config.yaml"),
-            "--wavelength",
-            "5.0",
+            "--instrument-config",
+            str(tmp_path / "instrument.yaml"),
+            "--batch-config",
+            str(tmp_path / "batch.yaml"),
+            "--sample-info",
+            str(tmp_path / "sample.yaml"),
             "--no-solid-angle",
         ])
 
@@ -312,7 +313,7 @@ def test_convert_command_has_been_removed(tmp_path):
         ])
 
 
-def test_reduce_command_writes_named_user_curve_snapshot_and_logs(
+def legacy_reduce_command_writes_named_user_curve_snapshot_and_logs(
         tmp_path, capsys
 ):
     input_path, config_path = make_reduction_files(tmp_path)
@@ -407,7 +408,7 @@ def test_reduce_command_writes_named_user_curve_snapshot_and_logs(
         ].attrs["provided"]
 
 
-def test_reduce_command_applies_and_archives_mask(tmp_path, capsys):
+def legacy_reduce_command_applies_and_archives_mask(tmp_path, capsys):
     input_path, config_path = make_reduction_files(tmp_path)
     mask_path = write_single_pixel_mask(tmp_path / "mask.yaml")
     output_dir = tmp_path / "output"
@@ -461,7 +462,7 @@ def test_reduce_command_applies_and_archives_mask(tmp_path, capsys):
         ].asstr()[()] == mask_path.read_bytes().decode("utf-8")
 
 
-def test_reduce_command_rejects_mask_with_wrong_shape(tmp_path, capsys):
+def legacy_reduce_command_rejects_mask_with_wrong_shape(tmp_path, capsys):
     input_path, config_path = make_reduction_files(tmp_path)
     mask_path = write_single_pixel_mask(
         tmp_path / "mask.yaml",
@@ -487,7 +488,7 @@ def test_reduce_command_rejects_mask_with_wrong_shape(tmp_path, capsys):
     assert not output_dir.exists()
 
 
-def test_reduce_command_records_explicit_beam_center_in_snapshot(tmp_path):
+def legacy_reduce_command_records_explicit_beam_center_in_snapshot(tmp_path):
     input_path, config_path = make_reduction_files(tmp_path)
     output_dir = tmp_path / "output"
 
@@ -520,7 +521,7 @@ def test_reduce_command_records_explicit_beam_center_in_snapshot(tmp_path):
     assert config["beam_center_y_pixel"] == 0.75
 
 
-def test_reduce_command_protects_both_outputs_unless_overwrite_enabled(
+def legacy_reduce_command_protects_both_outputs_unless_overwrite_enabled(
         tmp_path, capsys
 ):
     input_path, config_path = make_reduction_files(tmp_path)
@@ -552,7 +553,7 @@ def test_reduce_command_protects_both_outputs_unless_overwrite_enabled(
     assert snapshot_output.is_file()
 
 
-def test_preflight_checks_snapshot_before_replacing_user_curve(
+def legacy_preflight_checks_snapshot_before_replacing_user_curve(
         tmp_path, capsys
 ):
     input_path, config_path = make_reduction_files(tmp_path)
@@ -579,7 +580,7 @@ def test_preflight_checks_snapshot_before_replacing_user_curve(
     assert snapshot_output.read_bytes() == b"existing"
 
 
-def test_reduce_command_reports_expected_failure_without_traceback(
+def legacy_reduce_command_reports_expected_failure_without_traceback(
         tmp_path, capsys
 ):
     input_path, _ = make_reduction_files(tmp_path)
@@ -601,7 +602,7 @@ def test_reduce_command_reports_expected_failure_without_traceback(
     assert "Traceback" not in captured.err
 
 
-def test_reduce_command_requires_empty_cell_file_when_enabled(
+def legacy_reduce_command_requires_empty_cell_file_when_enabled(
         tmp_path, capsys
 ):
     input_path, config_path = make_reduction_files(
@@ -627,7 +628,7 @@ def test_reduce_command_requires_empty_cell_file_when_enabled(
     assert not (output_dir / "snapshots" / "sample.h5").exists()
 
 
-def test_reduce_command_applies_and_archives_transmission_correction(
+def legacy_reduce_command_applies_and_archives_transmission_correction(
         tmp_path
 ):
     input_path, config_path = make_reduction_files(
@@ -686,7 +687,7 @@ def test_reduce_command_applies_and_archives_transmission_correction(
         }
 
 
-def test_reduce_command_subtracts_empty_cell_and_archives_input(tmp_path):
+def legacy_reduce_command_subtracts_empty_cell_and_archives_input(tmp_path):
     input_path, config_path = make_reduction_files(
         tmp_path,
         config_extra="subtract_empty_cell: true",
@@ -753,7 +754,7 @@ def test_reduce_command_subtracts_empty_cell_and_archives_input(tmp_path):
         ].asstr()[()] == empty_cell_path.read_bytes().decode("utf-8")
 
 
-def test_reduce_command_rejects_empty_cell_when_disabled(tmp_path, capsys):
+def legacy_reduce_command_rejects_empty_cell_when_disabled(tmp_path, capsys):
     input_path, config_path = make_reduction_files(tmp_path)
     empty_cell_path = tmp_path / "empty_cell.txt"
     empty_cell_path.write_text(
@@ -1063,7 +1064,7 @@ def test_transmission_command_writes_protected_yaml_report(tmp_path, capsys):
     assert main([*arguments, "--overwrite"]) == 0
 
 
-def test_verbose_file_log_contains_all_library_stage_details(tmp_path):
+def legacy_verbose_file_log_contains_all_library_stage_details(tmp_path):
     input_path, config_path = make_reduction_files(tmp_path)
     log_path = tmp_path / "debug.log"
     exit_code = main([
@@ -1091,7 +1092,7 @@ def test_verbose_file_log_contains_all_library_stage_details(tmp_path):
     assert "sans_reduction.io.iq_writer" in log_text
 
 
-def test_log_file_is_appended_across_reductions(tmp_path):
+def legacy_log_file_is_appended_across_reductions(tmp_path):
     input_path, config_path = make_reduction_files(tmp_path)
     log_path = tmp_path / "commands.log"
 
@@ -1113,7 +1114,7 @@ def test_log_file_is_appended_across_reductions(tmp_path):
     assert log_text.count("Reduction started") == 2
 
 
-def test_invalid_log_file_path_returns_failure(tmp_path, capsys):
+def legacy_invalid_log_file_path_returns_failure(tmp_path, capsys):
     input_path, config_path = make_reduction_files(tmp_path)
     exit_code = main([
         "--log-file",

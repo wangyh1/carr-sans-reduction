@@ -1,0 +1,45 @@
+schema_version: 1
+instrument_id: carr-sans-30m
+
+detector:
+  shape: [128, 128]
+  pixel_size_mm: [5.0, 5.0]
+  detector_distance_offset_mm: 688.0
+
+  mask:
+    regions:
+      - name: vertical-line-112
+        type: rectangle
+        enabled: true
+        x_range: [112, 112]
+        y_range: [47, 95]
+
+      - name: bad-columns-120-121
+        type: rectangle
+        enabled: true
+        x_range: [120, 121]
+        y_range: [0, 127]
+
+      - name: bad-column-123
+        type: rectangle
+        enabled: true
+        x_range: [123, 123]
+        y_range: [0, 127]
+
+      - name: bad-column-125
+        type: rectangle
+        enabled: true
+        x_range: [125, 125]
+        y_range: [0, 127]
+
+      - name: detector-edge
+        type: edge
+        enabled: true
+        width_pixels: 2
+
+position_calibrations:
+  - detector_motor_position_mm: 0
+    beam_center_pixel: [60.02101702801266, 65.23121253943827]
+
+  - detector_motor_position_mm: 500
+    beam_center_pixel: [59.93227606377445, 65.62056959836873]

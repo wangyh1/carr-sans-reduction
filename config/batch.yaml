@@ -1,0 +1,25 @@
+schema_version: 1
+instrument_id: carr-sans-30m
+
+normalization_mode: monitor
+q_binning: log
+q_bin_count: 128
+q_min_inv_angstrom: auto
+q_max_inv_angstrom: auto
+
+subtract_empty_cell: true
+auto_mask_beamstop: true
+apply_transmission: true
+apply_thickness: true
+
+subtract_blocked_beam: false
+subtract_dark_current: false
+apply_sensitivity: false
+absolute_scale_method: none
+absolute_scale_factor: null
+
+transmission:
+  threshold_ratio: 0.3
+  morphology_size: 2
+  smoothing_sigma_pixels: 0.5
+  roi_dilation_iterations: 0

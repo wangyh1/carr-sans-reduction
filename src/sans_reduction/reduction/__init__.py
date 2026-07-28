@@ -24,6 +24,10 @@ from .transmission_correction import (
     TransmissionCorrectionResult,
     apply_transmission_correction,
 )
+from .thickness_correction import (
+    ThicknessCorrectionResult,
+    apply_thickness_correction,
+)
 from .normalization import (
     MONITOR_REFERENCE_COUNTS,
     TIME_REFERENCE_SECONDS,
@@ -52,7 +56,9 @@ __all__ = [
     "ScanSnapshot",
     "SolidAngleCorrectionResult",
     "TIME_REFERENCE_SECONDS",
+    "ThicknessCorrectionResult",
     "TransmissionCorrectionResult",
+    "apply_thickness_correction",
     "apply_transmission_correction",
     "apply_solid_angle_correction",
     "calculate_q_map",

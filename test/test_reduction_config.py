@@ -227,7 +227,7 @@ def test_solid_angle_correction_has_no_configuration_flag():
             },
             "empty_cell_transmission",
         ),
-        ({"apply_thickness": True}, "sample_thickness_cm"),
+        ({"apply_thickness": True}, "sample_thickness_mm"),
         (
             {"absolute_scale_method": "factor"},
             "absolute_scale_factor",
@@ -248,14 +248,14 @@ def test_consistent_correction_parameters_are_accepted():
         subtract_empty_cell=True,
         empty_cell_transmission=0.96,
         apply_thickness=True,
-        sample_thickness_cm=0.1,
+        sample_thickness_mm=1.0,
         absolute_scale_method="factor",
         absolute_scale_factor=2.5,
     )
 
     assert config.sample_transmission == 0.92
     assert config.empty_cell_transmission == 0.96
-    assert config.sample_thickness_cm == 0.1
+    assert config.sample_thickness_mm == 1.0
     assert config.absolute_scale_factor == 2.5
 
 
@@ -264,7 +264,7 @@ def test_consistent_correction_parameters_are_accepted():
     [
         "sample_transmission",
         "empty_cell_transmission",
-        "sample_thickness_cm",
+        "sample_thickness_mm",
         "absolute_scale_factor",
     ],
 )

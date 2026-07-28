@@ -487,6 +487,25 @@ def test_pipeline_subtracts_empty_cell_and_adds_poisson_variances():
     ] is True
 
 
+def test_pipeline_normalizes_final_intensity_by_thickness_in_mm():
+    result = run_reduction(
+        config=make_config(
+            apply_thickness=True,
+            sample_thickness_mm=2.0,
+        ),
+    )
+
+    factor = result.solid_angle_correction.inverse_solid_angle_per_sr
+    np.testing.assert_allclose(result.reduced_intensity, 5.0 * factor)
+    np.testing.assert_allclose(
+        result.reduced_variance,
+        2.5 * factor ** 2,
+    )
+    assert result.thickness_correction.sample_thickness_mm == 2.0
+    assert result.iq_curve.intensity_unit == "counts_per_sr_per_mm"
+    assert result.provenance["thickness_correction"]["status"] == "applied"
+
+
 def test_pipeline_corrects_each_scan_before_empty_cell_subtraction():
     empty_cell = make_scan(
         scan_id="empty",
@@ -753,8 +772,6 @@ def test_reduction_inputs_rejects_invalid_masks(
         ({"subtract_blocked_beam": True}, "subtract_blocked_beam"),
         ({"subtract_dark_current": True}, "subtract_dark_current"),
         ({"apply_sensitivity": True}, "apply_sensitivity"),
-        ({"apply_thickness": True, "sample_thickness_cm": 0.1},
-         "apply_thickness"),
         ({"absolute_scale_method": "factor", "absolute_scale_factor": 2.0},
          "absolute_scale_method"),
     ],

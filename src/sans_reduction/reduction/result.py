@@ -16,6 +16,7 @@ from .config import ReductionConfig
 from .normalization import NormalizationResult
 from .q_range import ResolvedQRange
 from .solid_angle_correction import SolidAngleCorrectionResult
+from .thickness_correction import ThicknessCorrectionResult
 from .transmission_correction import TransmissionCorrectionResult
 
 
@@ -151,6 +152,7 @@ class ReductionResult:
     empty_cell_transmission_correction: Optional[
         TransmissionCorrectionResult
     ] = None
+    thickness_correction: Optional[ThicknessCorrectionResult] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.sample_scan, ScanSnapshot):
@@ -221,6 +223,17 @@ class ReductionResult:
             raise TypeError(
                 "empty_cell_transmission_correction must be a "
                 "TransmissionCorrectionResult or None."
+            )
+        if (
+            self.thickness_correction is not None
+            and not isinstance(
+                self.thickness_correction,
+                ThicknessCorrectionResult,
+            )
+        ):
+            raise TypeError(
+                "thickness_correction must be a "
+                "ThicknessCorrectionResult or None."
             )
         if not isinstance(self.q_range, ResolvedQRange):
             raise TypeError("q_range must be a ResolvedQRange.")
@@ -334,6 +347,14 @@ class ReductionResult:
         if np.any(reduced_variance < 0):
             raise ValueError("reduced_variance values must be non-negative.")
         if (
+            self.thickness_correction is not None
+            and self.thickness_correction.intensity.shape
+            != raw_counts.shape
+        ):
+            raise ValueError(
+                "thickness correction arrays must match raw_counts shape."
+            )
+        if (
             self.empty_cell_normalization is not None
             and self.empty_cell_normalization.intensity.shape
             != raw_counts.shape
@@ -432,6 +453,21 @@ class ReductionResult:
                 "empty-cell transmission result must match the "
                 "configuration."
             )
+        if self.config.apply_thickness != (
+            self.thickness_correction is not None
+        ):
+            raise ValueError(
+                "thickness correction result state must match "
+                "apply_thickness."
+            )
+        if (
+            self.thickness_correction is not None
+            and self.thickness_correction.sample_thickness_mm
+            != self.config.sample_thickness_mm
+        ):
+            raise ValueError(
+                "thickness correction result must match the configuration."
+            )
         if len(q_bin_edges) != self.config.q_bin_count + 1:
             raise ValueError(
                 "q_bin_edges length must match config.q_bin_count."
@@ -442,13 +478,15 @@ class ReductionResult:
             raise ValueError(
                 "iq_curve source_scan_id must match the sample scan."
             )
-        if (
-            self.iq_curve.intensity_unit
-            != self.solid_angle_correction.intensity_unit
-        ):
+        expected_intensity_unit = (
+            self.solid_angle_correction.intensity_unit
+            if self.thickness_correction is None
+            else self.thickness_correction.intensity_unit
+        )
+        if self.iq_curve.intensity_unit != expected_intensity_unit:
             raise ValueError(
-                "iq_curve intensity unit must match the solid-angle "
-                "corrected intensity unit."
+                "iq_curve intensity unit must match the final corrected "
+                "intensity unit."
             )
 
         if not isinstance(self.title, str) or not self.title.strip():

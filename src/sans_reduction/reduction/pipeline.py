@@ -30,19 +30,22 @@ from .transmission_correction import (
     TransmissionCorrectionResult,
     apply_transmission_correction,
 )
+from .thickness_correction import (
+    ThicknessCorrectionResult,
+    apply_thickness_correction,
+)
 
 
 logger = logging.getLogger(__name__)
 
 _BEIJING_TIMEZONE = timezone(timedelta(hours=8))
 
-SIMPLIFIED_PIPELINE_VERSION = 6
+SIMPLIFIED_PIPELINE_VERSION = 7
 
 _UNSUPPORTED_CORRECTION_FLAGS = (
     "subtract_blocked_beam",
     "subtract_dark_current",
     "apply_sensitivity",
-    "apply_thickness",
 )
 
 
@@ -63,7 +66,9 @@ def reduce_scan(
     Solid-angle correction is always applied independently to normalized
     sample and empty-cell data, converting intensities to values per
     steradian.  Transmission correction is then optionally applied to each
-    scan before empty-cell subtraction.  The configured and automatic
+    scan before empty-cell subtraction.  Optional sample-thickness
+    normalization is applied after subtraction and uses millimetres.  The
+    configured and automatic
     beamstop masks are combined before q-range
     resolution.  The final valid-pixel mask affects q coverage and radial
     averaging without modifying detector arrays.  Other scientific
@@ -225,6 +230,32 @@ def reduce_scan(
             empty_cell_normalization.scale_factor,
         )
 
+    thickness_correction = None
+    output_intensity_unit = solid_angle_correction.intensity_unit
+    if config.apply_thickness:
+        thickness_correction = apply_thickness_correction(
+            reduced_intensity,
+            reduced_variance,
+            sample_thickness_mm=config.sample_thickness_mm,
+            intensity_unit=output_intensity_unit,
+        )
+        reduced_intensity = thickness_correction.intensity
+        reduced_variance = thickness_correction.variance
+        output_intensity_unit = thickness_correction.intensity_unit
+        if scale_uncertainty_components is not None:
+            factor = thickness_correction.correction_factor_per_mm
+            scale_uncertainty_components = {
+                name: (values * factor, relative_uncertainty)
+                for name, (values, relative_uncertainty)
+                in scale_uncertainty_components.items()
+            }
+        logger.debug(
+            "Sample thickness normalization completed: "
+            "sample_thickness_mm=%.12g correction_factor_per_mm=%.12g",
+            thickness_correction.sample_thickness_mm,
+            thickness_correction.correction_factor_per_mm,
+        )
+
     beamstop_detection = None
     valid_pixel_mask = configured_valid_pixel_mask.copy()
     if config.auto_mask_beamstop:
@@ -281,6 +312,7 @@ def reduce_scan(
         empty_cell_transmission_correction=(
             empty_cell_transmission_correction
         ),
+        thickness_correction=thickness_correction,
         empty_cell_scan_id=(
             None
             if inputs.empty_cell_scattering is None
@@ -301,7 +333,7 @@ def reduce_scan(
         q_map,
         q_bin_edges,
         source_scan_id=scan.scan_id,
-        intensity_unit=solid_angle_correction.intensity_unit,
+        intensity_unit=output_intensity_unit,
         valid_pixel_mask=valid_pixel_mask,
         corrections_applied=True,
         relative_scale_uncertainty=relative_scale_uncertainty,
@@ -333,6 +365,7 @@ def reduce_scan(
         empty_cell_transmission_correction=(
             empty_cell_transmission_correction
         ),
+        thickness_correction=thickness_correction,
         reduced_intensity=reduced_intensity,
         reduced_variance=reduced_variance,
         q_map=q_map,
@@ -517,6 +550,7 @@ def _build_metadata(
         empty_cell_transmission_correction: Optional[
             TransmissionCorrectionResult
         ],
+        thickness_correction: Optional[ThicknessCorrectionResult],
         empty_cell_scan_id: Optional[str],
         q_range: ResolvedQRange,
         q_bin_edges: np.ndarray,
@@ -669,6 +703,39 @@ def _build_metadata(
                 "configured_values_treated_as_exact"
             ),
         }
+    result["thickness_correction"] = {
+        "enabled": config.apply_thickness,
+        "status": (
+            "applied"
+            if thickness_correction is not None
+            else "not_requested"
+        ),
+        "sample_thickness_mm": (
+            None
+            if thickness_correction is None
+            else thickness_correction.sample_thickness_mm
+        ),
+        "operation": (
+            None
+            if thickness_correction is None
+            else "intensity_divided_by_sample_thickness_mm"
+        ),
+        "application_order": (
+            None
+            if thickness_correction is None
+            else "after_optional_empty_cell_subtraction"
+        ),
+        "output_intensity_unit": (
+            solid_angle_correction.intensity_unit
+            if thickness_correction is None
+            else thickness_correction.intensity_unit
+        ),
+        "pixel_variance_model": (
+            None
+            if thickness_correction is None
+            else "divide_variance_by_sample_thickness_mm_squared"
+        ),
+    }
     result["reference_subtraction"] = {
         "empty_cell_is_background": True,
         "empty_cell_status": (

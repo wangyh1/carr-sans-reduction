@@ -10,6 +10,7 @@
 样品原始计数 ─→ 泊松方差 ─→ 独立归一化 ─→ I/Ω ─→ 可选 I/T ─┐
                                                                 ├→ 可选空 Cell 扣除
 空 Cell 计数 ─→ 泊松方差 ─→ 独立归一化 ─→ I/Ω ─→ 可选 I/T ─┘
+→ 可选按样品厚度（mm）归一化
 → 可选 beamstop 阴影自动 mask
 → q-map
 → 配置 mask 与自动 mask 合并
@@ -21,15 +22,14 @@
 以下功能仍不参与计算：
 
 - dark current 和探测器灵敏度校正；
-- 厚度校正；
 - 独立 blocked-beam 测量的数值扣除；
 - 绝对强度标定；
 - q 分辨率及 `Sigma Q`。
 
 配置中启用未实现步骤，或向 pipeline 传入 blocked beam 测量，都会抛出
 `NotImplementedError`。立体角修正始终执行，没有 YAML flag 或 CLI
-停用选项。透射率测量和归约矫正均已实现，但测量报告不会自动改写归约
-配置，审核后的标量仍需显式写入 YAML。
+停用选项。批量 CLI 会从样品信息中的直射束文件自动计算透射率，并将标量
+写入本次解析后的 `ReductionConfig`；独立透射率命令仍用于诊断报告。
 
 ## 2. 模块结构
 
@@ -43,13 +43,17 @@ src/sans_reduction/
 │   └── transmission.py
 ├── models/
 │   ├── scan.py
-│   └── iq_curve.py
+│   ├── iq_curve.py
+│   └── workflow.py
 ├── io/
 │   ├── ascii_reader.py
 │   ├── calibration_writer.py
 │   ├── config_reader.py
 │   ├── iq_writer.py
 │   ├── mask_reader.py
+│   ├── output_naming.py
+│   ├── scan_group.py
+│   ├── workflow_config_reader.py
 │   └── snapshot_writer.py
 └── reduction/
     ├── config.py
@@ -62,12 +66,13 @@ src/sans_reduction/
     ├── radial_average.py
     ├── reference_subtraction.py
     ├── result.py
+    ├── thickness_correction.py
     ├── transmission_correction.py
     └── pipeline.py
 ```
 
-仓库根目录的 `config/DefaultConfig.yaml` 是开发用完整配置示例。运行时代码
-没有默认配置路径，每次规约和标定都必须由调用方显式指定配置。
+批量规约显式接收 `instrument.yaml`、`batch.yaml` 和 sample-info YAML。
+三者 ID 必须为 `carr-sans-30m`。标定子命令暂时仍显式接收其专用配置。
 
 IO 模块负责文件格式，reduction 模块负责科学计算，models 只保存基础数据。pipeline 是编排入口，不承担命令行解析或路径命名。
 
@@ -116,6 +121,7 @@ pipeline 返回一个不可变的 [`ReductionResult`](../src/sans_reduction/redu
 - 必有样品及可选空 Cell `SolidAngleCorrectionResult`，包含每像素立体角、
   立体角倒数和每球面度二维强度/方差；
 - 可选样品及空 Cell `TransmissionCorrectionResult`；
+- 可选 `ThicknessCorrectionResult`，厚度和输出单位均使用 mm；
 - 最终 `reduced_intensity` 和 `reduced_variance`；
 - 配置 `configured_valid_pixel_mask`、可选 `BeamstopMaskResult` 和最终只读
   `valid_pixel_mask`；
@@ -149,13 +155,14 @@ result = reduce_scan(
    转换为每球面度强度；
 7. 启用透射率矫正时，分别调用 `apply_transmission_correction()`；
 8. 启用空 Cell 扣除时，强度相减、独立像素方差相加；
-9. 启用 `auto_mask_beamstop` 时，在扣除后的二维强度上自适应检测束芯暗
+9. 启用厚度归一化时，用 `sample_thickness_mm` 除强度，用其平方除方差；
+10. 启用 `auto_mask_beamstop` 时，在扣除后的二维强度上自适应检测束芯暗
    连通域，并与配置有效像素 mask 合并；
-10. 调用 `calculate_q_map()`；
-11. 使用最终 mask 调用 `resolve_q_range()` 和 `create_q_bin_edges()`；
-12. 使用同一最终 mask 调用 `radial_average()`，分别传播样品和空 Cell 的
+11. 调用 `calculate_q_map()`；
+12. 使用最终 mask 调用 `resolve_q_range()` 和 `create_q_bin_edges()`；
+13. 使用同一最终 mask 调用 `radial_average()`，分别传播样品和空 Cell 的
     monitor 相关尺度误差；
-13. 生成一次北京时间完成时间并构建 `ReductionResult`。
+14. 生成一次北京时间完成时间并构建 `ReductionResult`。
 
 ### 4.1 归一化
 
@@ -177,6 +184,19 @@ Omega = A * L / (L² + r²)^(3/2)
 I_per_sr = I_normalized / Omega
 V_per_sr = V_normalized / Omega²
 ```
+
+### 4.3 厚度归一化
+
+[`apply_thickness_correction()`](../src/sans_reduction/reduction/thickness_correction.py)
+在可选空 Cell 扣除之后执行。厚度只接受毫米：
+
+```text
+I_per_mm = I / sample_thickness_mm
+V_per_mm = V / sample_thickness_mm²
+```
+
+输出单位在输入强度单位后追加 `_per_mm`。旧的
+`sample_thickness_cm` 字段不再接受，也不做隐式单位换算。
 
 `Omega` 单位为 sr。该步骤始终执行，不读取配置开关，也没有 CLI
 停用入口。样品与空 Cell 使用同一几何矩阵；若两次扫描记录的探测器电机
@@ -263,7 +283,7 @@ valid_pixel_mask
 [`write_iq_curve()`](../src/sans_reduction/io/iq_writer.py) 接收完整 `ReductionResult`，只输出用户需要的信息：
 
 ```text
-<scan_id> I(Q), reduction completed at <ISO-8601 time>
+<generated_output_stem> I(Q), reduction completed at <ISO-8601 time>
 Q<TAB>I(Q)<TAB>Sigma I(Q)
 <q unit><TAB><I unit><TAB><I unit>
 <q><TAB><I><TAB><dI>
@@ -285,7 +305,7 @@ Q<TAB>I(Q)<TAB>Sigma I(Q)
 [`write_reduction_snapshot()`](../src/sans_reduction/io/snapshot_writer.py) 写出版本化 HDF5。默认 CLI 路径为：
 
 ```text
-output/snapshots/<sample_scan_id>.h5
+output/snapshots/<generated_output_stem>.h5
 ```
 
 结构概览：
@@ -307,7 +327,8 @@ output/snapshots/<sample_scan_id>.h5
 │   └── source_documents/
 │       ├── raw_scan/{text + path/hash/size attrs}
 │       ├── configuration/{...}
-│       └── mask/{...}
+│       ├── mask/{...}
+│       └── groups/<role>/<index>/{...}
 ├── configuration/
 │   ├── resolved_reduction_config_json
 │   └── resolved_mask_definition_json
@@ -326,6 +347,8 @@ output/snapshots/<sample_scan_id>.h5
 │   ├── transmission_correction_json [optional]
 │   ├── empty_cell_transmission_corrected_* [optional]
 │   ├── empty_cell_solid_angle_corrected_* [optional]
+│   ├── thickness_normalized_* [optional]
+│   ├── thickness_correction_json [optional]
 │   ├── configured_valid_pixel_mask
 │   ├── beamstop_shadow_mask
 │   ├── beamstop_detection_json
@@ -349,25 +372,31 @@ output/snapshots/<sample_scan_id>.h5
 数值数组使用 gzip、shuffle 和 Fletcher32。JSON dataset 使用严格 JSON，禁止 `NaN` 和 `Infinity`。原始文档按字节读取后以 UTF-8 保存，因此保留原换行形式；SHA-256 对原字节计算。
 
 Python 库调用可省略原始扫描、空 Cell、配置和 mask 的源文件路径，此时快照仍保存
-计算状态，但相应 `provided` 属性为 false。正式 CLI 总是提供原始 ASCII
-和显式选择的一份配置 YAML；使用 mask 或启用空 Cell 扣除时还会提供对应
-源文件。
+计算状态，但相应 `provided` 属性为 false。批量 CLI 在 `groups` 下归档
+五类测量文件以及仪器、批次、样品信息三份 YAML；内嵌 mask 的解析结果
+不含独立 `version` 字段。
 
 ## 7. CLI 输出规则
 
 ```powershell
-sans-reduce reduce sample.txt --config config.yaml --wavelength 6.0 `
-  --mask mask.yaml --output-dir output
+sans-reduce reduce `
+  --instrument-config instrument.yaml `
+  --batch-config batch.yaml `
+  --sample-info sample_info.yaml `
+  --output-dir output
 ```
 
-CLI 从样品 `scan_id` 计算两个路径：
+CLI 从样品名、样品光阑直径、波长和样品散射头中的探测器电机位置计算
+两个路径：
 
 ```text
-output/<id>.dat
-output/snapshots/<id>.h5
+output/<sample>_<aperture>mm_<wavelength>A_<position>m.dat
+output/snapshots/<same-stem>.h5
 ```
 
-在规约前会同时检查两个目标。任一文件已存在且未指定 `--overwrite` 时，两个文件都不写。输出 ID 含路径分隔符、控制字符或 Windows 非法文件名字符时会失败，避免改变输出目录。
+数值格式去除无意义末尾零且不使用科学计数法。重复 stem、路径分隔符、
+控制字符或 Windows 非法文件名字符都会失败。批次先解析全部配置、扫描、
+名称和目标；任一目标已存在且未指定 `--overwrite` 时不开始数值规约。
 
 规约成功后先写详细快照，再写体积小且结构简单的用户曲线。两个 Writer 都先完成临时文件，再原子替换最终路径。
 
@@ -379,14 +408,15 @@ output/snapshots/<id>.h5
 sample raw counts ─→ independent normalization ─→ / Ω ─→ optional / T_sample ─┐
                                                                               ├→ sample - empty Cell
 empty Cell counts ─→ independent normalization ─→ / Ω ─→ optional / T_empty ─┘
+→ optional / sample_thickness_mm
 ```
 
 样品与空 Cell 使用各自的 monitor counts 或计数时间，以及各自的透射率。
 矫正后的逐像素强度相减，两个独立且经过 `1/T²` 缩放的泊松方差相加；
-monitor 分母引入的相关尺度误差在径向平均时分别传播。厚度校正尚未混入
-此步骤。
+monitor 分母引入的相关尺度误差在径向平均时分别传播。厚度归一化作用于
+扣除后的样品信号和各尺度不确定度分量。
 
-- CLI 使用 `--empty-cell FILE` 提供背景文件；
+- CLI 从 sample-info 的 `empty_cell_scattering` 数组读取背景文件；
 - `subtract_empty_cell: true` 与 `empty_cell_scattering` 必须同时存在；
 - 样品和空 Cell 探测器矩阵形状及探测器电机位置必须一致；
 - HDF5 保存空 Cell 原始数据、归一化结果、可选透射率矫正中间量、最终

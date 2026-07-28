@@ -12,35 +12,38 @@
 样品散射 ASCII ─→ 原始计数及泊松方差 ─→ 独立归一化 ─→ I/Ω ─→ 可选 I/T ─┐
                                                                            ├→ 可选空 Cell 扣除
 空 Cell ASCII ───→ 原始计数及泊松方差 ─→ 独立归一化 ─→ I/Ω ─→ 可选 I/T ─┘
-  → YAML 配置解析
+  → 可选按样品厚度（mm）归一化
+  → 仪器、批次、样品信息三级 YAML 配置解析
   → 可选 beamstop 阴影自动检测并与配置 mask 合并
   → q-map
   → 最终 mask 后的自动 q 范围及手动边界解析
   → 最终 mask 后的无权径向平均
   → ReductionResult
-       ├─ output/<scan_id>.dat
-       └─ output/snapshots/<scan_id>.h5
+       ├─ output/<sample>_<aperture>mm_<wavelength>A_<position>m.dat
+       └─ output/snapshots/<同名 stem>.h5
 ```
 
 已实现的核心模块包括：
 
 - ASCII 原始数据读取和 `Scan` 建模；
-- 单一 YAML 配置的显式读取与校验；
+- 仪器、批次和样品信息三级 YAML 的显式读取与交叉校验；
+- 同批次多样品、多探测器位置以及重复扫描合并；
 - 基于探测器几何的 q-map；
 - 自动 q 覆盖范围及手动 q 边界；
 - 按百万 monitor 计数、按一小时或不归一化；
 - 平面矩形像素立体角计算，以及强制转换为每球面度强度和方差传播；
 - 样品与空 Cell 独立透射率矫正及方差传播；
 - 独立归一化后的空 Cell/背景扣除及方差传播；
+- 扣除后按样品厚度（mm）归一化及方差传播；
 - 由移开 beamstop 的直射束和透射束计算样品或空 Cell 透射率；
 - 基于单个强衍射环的束流中心标定；
 - 使用该探测器位置对应束心的单扫描样探距电机偏移标定；
-- 版本化 YAML mask 解析、有效像素编译及 mask 后的径向平均；
+- 仪器配置内嵌 mask、有效像素编译及 mask 后的径向平均；
 - 无需 beamstop 直径、搜索半径或阈值输入的束挡阴影自动 mask；
 - 完整 `ReductionResult` 及双结果输出；
 - `reduce` CLI 与分级日志。
 
-尚未实现：暗计数、灵敏度、样品厚度、独立 blocked-beam 测量数值扣除
+尚未实现：暗计数、灵敏度、独立 blocked-beam 测量数值扣除
 以及绝对强度标定。相关配置一旦启用会明确失败，不会被静默忽略。立体角
 修正是规约的固定步骤，没有 YAML 开关或 CLI 停用选项。
 
@@ -69,59 +72,68 @@ HDF5 开发快照由 `h5py` 写出，已列入项目依赖。
 ## 使用 CLI
 
 ```powershell
-sans-reduce reduce data/sample.txt --config config/DefaultConfig.yaml --wavelength 6.0
+sans-reduce reduce `
+  --instrument-config config/instrument.yaml `
+  --batch-config config/batch.yaml `
+  --sample-info config/sample_info.example.yaml
 ```
 
-默认结果为：
+该命令处理样品信息文件中的全部 `measurements`。默认结果例如：
 
 ```text
-output/sample.dat
-output/snapshots/sample.h5
+output/GlassyCarbon_8mm_6A_0m.dat
+output/GlassyCarbon_8mm_6A_0.5m.dat
+output/snapshots/GlassyCarbon_8mm_6A_0m.h5
+output/snapshots/GlassyCarbon_8mm_6A_0.5m.h5
 ```
 
-文件名由样品散射数据的 `scan_id` 唯一确定。`--config FILE` 和
-`--wavelength ANGSTROM` 是每次规约都必须显式提供的配置文件和入射中子
-波长。可选参数：
+输出 stem 自动按以下规则生成：
+
+```text
+{sample_name}_{sample_aperture_diameter_mm}mm_
+{wavelength_angstrom}A_{detector_motor_position_mm / 1000}m
+```
+
+其中探测器电机位置只从样品散射数据头的 `motor positions[0]` 读取。
+同一测量内的多个散射扫描必须具有相同位置。数值使用英文小数点并去掉
+无意义的末尾零，因此 `500 mm → 0.5m`、`2000 mm → 2m`。重名结果会
+直接报错，不会自动加序号或覆盖。
+
+`reduce` 不接受 `--wavelength`、`--beam-center`、`--mask`、
+`--empty-cell` 或旧的 `--config`。可选 CLI 参数只有：
 
 - `-o, --output-dir DIR`：修改输出根目录；
-- `--beam-center X Y`：临时指定束流中心；省略时使用探测器几何中心；
-- `--empty-cell FILE`：提供空 Cell/背景 ASCII；同时需要在 YAML 中启用 `subtract_empty_cell`；
-- `--mask FILE`：提供二维有效像素 mask；`1` 表示参与规约，`0` 表示屏蔽；
-- `--overwrite`：同时允许替换同一 ID 的 `.dat` 与 `.h5`；
+- `--overwrite`：允许替换该批次所有同名 `.dat` 与 `.h5`；
 - `-v`：DEBUG 日志，必须放在 `reduce` 子命令之前；
 - `--log-file FILE`：追加保存 UTF-8 日志，同样是全局参数。
 
-示例：
-
 ```powershell
-sans-reduce -v --log-file logs/reduce.log reduce data/sample.txt `
-  --config config/DefaultConfig.yaml `
-  --wavelength 6.0 `
-  --mask config/mask.yaml `
+sans-reduce -v --log-file logs/reduce.log reduce `
+  --instrument-config config/instrument.yaml `
+  --batch-config config/batch.yaml `
+  --sample-info config/sample_info.example.yaml `
   --output-dir output `
   --overwrite
 ```
 
-mask 文件是版本化 YAML，使用命名的 `rectangle` 和 `edge` 区域描述需要
-屏蔽的像素。矩形采用包含端点的 `(x, y)` 像素坐标，`detector_shape`
-顺序为 `[rows, columns]`，并且必须与样品探测器矩阵完全一致。仓库中的
-[`config/mask.yaml`](config/mask.yaml) 是当前 128×128 探测器 mask。
-省略 `--mask` 时所有像素均有效。
+mask 直接放在仪器配置的 `detector.mask` 中，不再有独立版本字段。矩形
+采用包含端点的 `(x, y)` 像素坐标；探测器 `shape` 顺序为
+`[rows, columns]`，并且必须与样品探测器矩阵完全一致。
 
 ```yaml
-format: carr-sans-mask
-version: 1
-detector_shape: [128, 128]
-regions:
-  - name: bad-column
-    type: rectangle
-    enabled: true
-    x_range: [112, 112]
-    y_range: [47, 95]
-  - name: detector-edge
-    type: edge
-    enabled: true
-    width_pixels: 2
+detector:
+  shape: [128, 128]
+  mask:
+    regions:
+      - name: bad-column
+        type: rectangle
+        enabled: true
+        x_range: [112, 112]
+        y_range: [47, 95]
+      - name: detector-edge
+        type: edge
+        enabled: true
+        width_pixels: 2
 ```
 
 当前 schema 支持 `rectangle` 和 `edge`。未知字段、重复键、重复区域名、
@@ -150,22 +162,31 @@ final_valid_mask
 自动检测只生成 mask，不修改扣除后的二维强度或方差。`subtract_blocked_beam`
 仍保留给未来独立 blocked-beam 测量的数值扣除，不控制本功能。
 
-空 Cell 扣除需要先在所选配置 YAML 中设置：
+空 Cell 扣除由批次配置统一启用：
 
 ```yaml
 subtract_empty_cell: true
 ```
 
-然后提供背景文件：
+每条样品信息记录直接关联对应文件：
 
-```powershell
-sans-reduce reduce data/sample.txt `
-  --empty-cell data/empty_cell.txt `
-  --config config/DefaultConfig.yaml `
-  --wavelength 6.0
+```yaml
+- sample_name: GlassyCarbon
+  sample_thickness_mm: 1.07
+  sample_scattering: [../data/sample.txt]
+  empty_cell_scattering: [../data/empty_cell.txt]
+  sample_direct: [../data/sample_direct.txt]
+  empty_cell_direct: [../data/empty_cell_direct.txt]
+  air_direct: [../data/air_direct.txt]
 ```
 
-透射率由移开 beamstop 后测得的直射束和样品或空 Cell 透射束计算：
+所有扫描字段始终使用数组；多个文件会在探测器形状和电机位置一致性校验
+后合并计数、monitor 和计数时间。相对路径以样品信息 YAML 所在目录为
+基准。整数扫描号 `1419` 等价于相对路径 `1419.txt`。
+
+批次配置启用 `apply_transmission: true` 时，规约自动用 `air_direct` 作为
+入射直射束，分别与 `sample_direct` 和 `empty_cell_direct` 计算透射率。
+`calculate-transmission` 子命令仍可用于独立诊断：
 
 ```powershell
 sans-reduce calculate-transmission `
@@ -247,8 +268,8 @@ sans-reduce calibrate-beam-center `
 - `--overwrite`：允许替换已有标定报告。
 
 报告只包含束流中心、统计标准误差和环拟合质量，不计算或修改样探距及其
-偏移量。报告中的 `beam_center.x_pixel` 和 `beam_center.y_pixel` 可用于
-`reduce --beam-center X Y`。
+偏移量。审核报告中的 `beam_center.x_pixel` 和 `beam_center.y_pixel`
+应写入仪器配置中对应电机位置的 `position_calibrations`。
 
 样探距偏移标定每次只接收一个硬脂酸银扫描，并需要显式提供该探测器电机
 位置下已标定的束心和入射波长：
@@ -306,10 +327,11 @@ Q                   I(Q)                Sigma I(Q)
 开发快照默认位于 `output/snapshots/`，用于归档和复现。主要内容包括：
 
 - 样品及可选空 Cell `Scan` 的全部字段和原始探测器矩阵；
-- 原始 ASCII、所选配置 YAML 和可选 mask 的原文、路径、大小和 SHA-256；
+- 全部原始 ASCII、三份 YAML 的原文、路径、大小和 SHA-256；
 - 完整解析后的 `ReductionConfig`；
 - 原始计数、原始方差、样品与空 Cell 的归一化结果、立体角及其倒数、
-  每球面度二维强度和方差、可选透射率矫正中间量，以及扣除后的二维结果；
+  每球面度二维强度和方差、可选透射率矫正、空 Cell 扣除和每 mm 厚度
+  归一化中间量；
 - 配置有效像素矩阵、自动 beamstop 阴影矩阵、最终有效像素矩阵、q-map、
   解析后的 q 范围、q bin edges；
 - 最终 q、I、dI、`n_pixels`；
@@ -320,21 +342,20 @@ Q                   I(Q)                Sigma I(Q)
 
 ## 配置
 
-每次规约都必须显式选择一份完整配置 YAML。程序不会搜索或加载默认配置。
-[`config/DefaultConfig.yaml`](config/DefaultConfig.yaml) 只是开发阶段便于使用的
-完整示例，文件名不表示运行时默认值；生产运行应传入当次实验实际使用的
-配置。波长不保存在 YAML 中，仍必须通过 CLI 的 `--wavelength` 或 Python
-API 的 `wavelength_angstrom` 显式提供。
+规约使用三份职责独立的 YAML：
 
-配置优先级为：
+1. [`config/instrument.yaml`](config/instrument.yaml)：跨批次稳定的仪器
+   ID、像素尺寸、探测器尺寸、样探距偏移、内嵌 mask，以及各探测器电机
+   位置对应的束芯标定；
+2. [`config/batch.yaml`](config/batch.yaml)：本批次共用的归一化模式、
+   q 分 bin、校正开关和透射率 ROI 参数；这里禁止波长、探测器电机位置
+   和束芯字段；
+3. [`config/sample_info.example.yaml`](config/GlassyCarbon2605.yaml)：
+   波长、样品光阑直径，以及每个测量的样品名、厚度和五组数据文件。
 
-```text
-所选配置 YAML < 显式代码覆盖
-```
-
-同一份 YAML 同时保存探测器几何、标定参数和规约参数，其中
-`pixel_size_x_mm`、`pixel_size_y_mm` 与
-`detector_distance_offset_mm` 是规约所需字段。
+三份文件的 `instrument_id` 必须全部为 `carr-sans-30m`。样品厚度在配置、
+计算和输出单位中始终使用 `mm`。样品散射、空 Cell 散射、样品直射、
+空 Cell 直射和空气直射与 `sample_name` 同级，不再嵌套。
 
 探测器距离当前按下式得到：
 
@@ -343,10 +364,12 @@ detector_distance_mm
   = scan.motor_positions[0] + detector_distance_offset_mm
 ```
 
-开发示例配置中的偏移量当前为 `688 mm`。可使用
+其中 `scan.motor_positions[0]` 来自样品散射数据头。开发示例配置中的
+偏移量当前为 `688 mm`。可使用
 `calibrate-detector-distance` 生成审核用偏移标定报告，再由管理员将审核值
-写入实际使用的配置。束流中心省略时使用像素中心坐标系下的探测器几何
-中心；日常实验应优先使用 `calibrate-beam-center` 的结果显式覆盖。
+写入实际使用的仪器配置。束流中心按该电机位置在
+`position_calibrations` 中精确查找；缺少对应标定时规约失败，不会退回
+几何中心。
 
 三种归一化模式：
 
@@ -354,56 +377,39 @@ detector_distance_mm
 - `time`：缩放至 `3600 s`，即一小时；
 - `none`：保持原始 counts。
 
+启用 `apply_thickness` 后，程序在可选空 Cell 扣除之后执行：
+
+```text
+I_per_mm = I / sample_thickness_mm
+V_per_mm = V / sample_thickness_mm²
+```
+
+因此最终单位例如为 `counts_per_million_monitor_per_sr_per_mm`。
+
 ## Python API
 
 ```python
 from sans_reduction.io import (
-    read_ascii_scan,
-    read_mask_definition,
-    read_reduction_config,
-    write_iq_curve,
-    write_reduction_snapshot,
-)
-from sans_reduction.reduction import (
-    ReductionInputs,
-    compile_valid_pixel_mask,
-    reduce_scan,
-)
-from sans_reduction.calibration import calculate_transmission
-
-scan = read_ascii_scan("data/sample.txt")
-mask_definition = read_mask_definition("config/mask.yaml")
-valid_pixel_mask = compile_valid_pixel_mask(
-    mask_definition,
-    detector_shape=scan.detector_shape,
-)
-config = read_reduction_config(
-    "config/DefaultConfig.yaml",
-    scan=scan,
-    wavelength_angstrom=6.0,
-)
-result = reduce_scan(
-    ReductionInputs(
-        sample_scattering=scan,
-        valid_pixel_mask=valid_pixel_mask,
-    ),
-    config,
+    read_batch_config,
+    read_instrument_config,
+    read_sample_info,
 )
 
-write_iq_curve(result, "output/sample.dat")
-write_reduction_snapshot(
-    result,
-    "output/snapshots/sample.h5",
-    raw_input_path="data/sample.txt",
-    config_path="config/DefaultConfig.yaml",
-    mask_input_path="config/mask.yaml",
-    mask_definition=mask_definition,
-)
+instrument = read_instrument_config("config/instrument.yaml")
+batch = read_batch_config("config/batch.yaml")
+sample_info = read_sample_info("config/GlassyCarbon2605.yaml")
 ```
+
+完整批次编排由 CLI 完成；底层仍可组合 `resolve_scan_paths`、
+`combine_scans`、`resolve_workflow_reduction_config` 和 `reduce_scan` 构建
+定制工作流。
 
 透射率计算 API 直接接收两个 `Scan`，不接收背景扫描：
 
 ```python
+from sans_reduction.calibration import calculate_transmission
+from sans_reduction.io import read_ascii_scan
+
 direct = read_ascii_scan("data/trans_direct.txt")
 transmitted = read_ascii_scan("data/trans_sample.txt")
 transmission = calculate_transmission(
