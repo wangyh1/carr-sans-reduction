@@ -26,7 +26,7 @@ from sans_reduction.reduction import (
 
 logger = logging.getLogger(__name__)
 
-REDUCTION_SNAPSHOT_FORMAT_VERSION = 7
+REDUCTION_SNAPSHOT_FORMAT_VERSION = 8
 _UTF8 = h5py.string_dtype(encoding="utf-8")
 
 
@@ -202,6 +202,58 @@ def _write_snapshot(
         "normalized_variance",
         result.normalization.variance,
     )
+    _write_array(
+        intermediate,
+        "solid_angle_sr",
+        result.solid_angle_correction.solid_angle_sr,
+    )
+    intermediate["solid_angle_sr"].attrs["unit"] = "sr"
+    _write_array(
+        intermediate,
+        "inverse_solid_angle_per_sr",
+        result.solid_angle_correction.inverse_solid_angle_per_sr,
+    )
+    intermediate["inverse_solid_angle_per_sr"].attrs["unit"] = "1/sr"
+    _write_array(
+        intermediate,
+        "solid_angle_corrected_intensity",
+        result.solid_angle_correction.intensity,
+    )
+    intermediate["solid_angle_corrected_intensity"].attrs["unit"] = (
+        result.solid_angle_correction.intensity_unit
+    )
+    _write_array(
+        intermediate,
+        "solid_angle_corrected_variance",
+        result.solid_angle_correction.variance,
+    )
+    intermediate["solid_angle_corrected_variance"].attrs["unit"] = (
+        f"{result.solid_angle_correction.intensity_unit}^2"
+    )
+    _write_json_dataset(
+        intermediate,
+        "solid_angle_correction_json",
+        {
+            "status": "always_applied",
+            "operation": (
+                "detector_intensity_divided_by_pixel_solid_angle"
+            ),
+            "geometry_model": "flat_rectangular_detector",
+            "pixel_approximation": "pixel_center_differential_area",
+            "formula": "A*L/(L^2+x^2+y^2)^(3/2)",
+            "solid_angle_unit": "sr",
+            "inverse_solid_angle_unit": "1/sr",
+            "input_intensity_unit": (
+                result.solid_angle_correction.input_intensity_unit
+            ),
+            "output_intensity_unit": (
+                result.solid_angle_correction.intensity_unit
+            ),
+            "variance_model": (
+                "input_variance_divided_by_solid_angle_squared"
+            ),
+        },
+    )
     if result.transmission_correction is not None:
         _write_array(
             intermediate,
@@ -261,6 +313,26 @@ def _write_snapshot(
                     .relative_scale_uncertainty
                 ),
             },
+        )
+        _write_array(
+            intermediate,
+            "empty_cell_solid_angle_corrected_intensity",
+            result.empty_cell_solid_angle_correction.intensity,
+        )
+        intermediate[
+            "empty_cell_solid_angle_corrected_intensity"
+        ].attrs["unit"] = (
+            result.empty_cell_solid_angle_correction.intensity_unit
+        )
+        _write_array(
+            intermediate,
+            "empty_cell_solid_angle_corrected_variance",
+            result.empty_cell_solid_angle_correction.variance,
+        )
+        intermediate[
+            "empty_cell_solid_angle_corrected_variance"
+        ].attrs["unit"] = (
+            f"{result.empty_cell_solid_angle_correction.intensity_unit}^2"
         )
     if result.empty_cell_transmission_correction is not None:
         _write_array(

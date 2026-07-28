@@ -171,6 +171,35 @@ def test_snapshot_contains_inputs_config_intermediates_result_and_provenance(
             archive["intermediate/normalized_variance"][:],
             result.normalization.variance,
         )
+        np.testing.assert_allclose(
+            archive["intermediate/solid_angle_sr"][:],
+            result.solid_angle_correction.solid_angle_sr,
+        )
+        assert archive["intermediate/solid_angle_sr"].attrs["unit"] == "sr"
+        np.testing.assert_allclose(
+            archive["intermediate/inverse_solid_angle_per_sr"][:],
+            result.solid_angle_correction.inverse_solid_angle_per_sr,
+        )
+        assert archive[
+            "intermediate/inverse_solid_angle_per_sr"
+        ].attrs["unit"] == "1/sr"
+        np.testing.assert_allclose(
+            archive["intermediate/solid_angle_corrected_intensity"][:],
+            result.solid_angle_correction.intensity,
+        )
+        np.testing.assert_allclose(
+            archive["intermediate/solid_angle_corrected_variance"][:],
+            result.solid_angle_correction.variance,
+        )
+        solid_angle_metadata = read_json_dataset(
+            archive,
+            "intermediate/solid_angle_correction_json",
+        )
+        assert solid_angle_metadata["status"] == "always_applied"
+        assert solid_angle_metadata["solid_angle_unit"] == "sr"
+        assert solid_angle_metadata["output_intensity_unit"] == (
+            "counts_per_million_monitor_per_sr"
+        )
         assert (
             "transmission_corrected_intensity"
             not in archive["intermediate"]
@@ -274,6 +303,20 @@ def test_snapshot_archives_applied_empty_cell_subtraction(tmp_path):
         np.testing.assert_allclose(
             archive["intermediate/empty_cell_normalized_variance"][:],
             result.empty_cell_normalization.variance,
+        )
+        np.testing.assert_allclose(
+            archive[
+                "intermediate/"
+                "empty_cell_solid_angle_corrected_intensity"
+            ][:],
+            result.empty_cell_solid_angle_correction.intensity,
+        )
+        np.testing.assert_allclose(
+            archive[
+                "intermediate/"
+                "empty_cell_solid_angle_corrected_variance"
+            ][:],
+            result.empty_cell_solid_angle_correction.variance,
         )
         np.testing.assert_allclose(
             archive["intermediate/reduced_intensity"][:],

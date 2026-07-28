@@ -240,6 +240,21 @@ def test_reduce_parser_requires_explicit_wavelength(tmp_path):
         ])
 
 
+def test_reduce_parser_has_no_solid_angle_disable_option(tmp_path):
+    parser = build_parser()
+
+    with pytest.raises(SystemExit):
+        parser.parse_args([
+            "reduce",
+            str(tmp_path / "sample.txt"),
+            "--config",
+            str(tmp_path / "config.yaml"),
+            "--wavelength",
+            "5.0",
+            "--no-solid-angle",
+        ])
+
+
 def test_beam_center_parser_requires_explicit_config(tmp_path):
     parser = build_parser()
 
@@ -338,7 +353,7 @@ def test_reduce_command_writes_named_user_curve_snapshot_and_logs(
     header = user_output.read_text(encoding="utf-8").splitlines()[:3]
     assert header[0].startswith("sample I(Q), reduction completed at ")
     assert header[1] == "Q\tI(Q)\tSigma I(Q)"
-    assert header[2] == "1/angstrom\tcounts\tcounts"
+    assert header[2] == "1/angstrom\tcounts_per_sr\tcounts_per_sr"
     values = np.loadtxt(
         user_output,
         delimiter="\t",
@@ -346,10 +361,21 @@ def test_reduce_command_writes_named_user_curve_snapshot_and_logs(
         encoding="utf-8",
     )
     assert values.shape == (2, 3)
-    np.testing.assert_allclose(values[:, 1], 10.0)
-
     with h5py.File(snapshot_output, "r") as archive:
         assert archive.attrs["sample_scan_id"] == "sample"
+        np.testing.assert_allclose(
+            values[:, 1],
+            archive["result/intensity"][:],
+        )
+        assert archive["result"].attrs["intensity_unit"] == "counts_per_sr"
+        assert "apply_solid_angle" not in read_json_dataset(
+            archive,
+            "configuration/resolved_reduction_config_json",
+        )
+        assert read_json_dataset(
+            archive,
+            "intermediate/solid_angle_correction_json",
+        )["status"] == "always_applied"
         provenance = read_json_dataset(
             archive, "provenance/reduction_provenance_json"
         )
@@ -631,17 +657,24 @@ def test_reduce_command_applies_and_archives_transmission_correction(
         skiprows=3,
         encoding="utf-8",
     )
-    np.testing.assert_allclose(values[:, 1], 20.0)
-
     with h5py.File(
         output_dir / "snapshots" / "sample.h5",
         "r",
     ) as archive:
         np.testing.assert_allclose(
+            values[:, 1],
+            archive["result/intensity"][:],
+        )
+        np.testing.assert_allclose(
             archive[
                 "intermediate/transmission_corrected_intensity"
             ][:],
-            20.0,
+            (
+                2.0
+                * archive[
+                    "intermediate/solid_angle_corrected_intensity"
+                ][:]
+            ),
         )
         provenance = read_json_dataset(
             archive,
@@ -694,12 +727,14 @@ def test_reduce_command_subtracts_empty_cell_and_archives_input(tmp_path):
         skiprows=3,
         encoding="utf-8",
     )
-    np.testing.assert_allclose(values[:, 1], 7.0)
-
     with h5py.File(
         output_dir / "snapshots" / "sample.h5",
         "r",
     ) as archive:
+        np.testing.assert_allclose(
+            values[:, 1],
+            archive["result/intensity"][:],
+        )
         provenance = read_json_dataset(
             archive,
             "provenance/reduction_provenance_json",

@@ -43,7 +43,8 @@ def test_write_iq_curve_uses_three_plain_header_lines(tmp_path):
     assert ": " not in lines[0].split(",", 1)[0]
     assert lines[1] == "Q\tI(Q)\tSigma I(Q)"
     assert lines[2] == (
-        "1/angstrom\tcounts_per_hour\tcounts_per_hour"
+        "1/angstrom\tcounts_per_hour_per_sr\t"
+        "counts_per_hour_per_sr"
     )
     assert not any(line.startswith("#") for line in lines[:3])
     assert "columns:" not in lines[1]

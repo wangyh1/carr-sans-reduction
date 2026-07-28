@@ -19,6 +19,7 @@ def radial_average(
         source_scan_id: str,
         intensity_unit: str,
         valid_pixel_mask: Optional[np.ndarray] = None,
+        corrections_applied: bool = False,
         relative_scale_uncertainty: float = 0.0,
         scale_uncertainty_components: Optional[
             Mapping[str, Sequence]
@@ -60,6 +61,8 @@ def radial_average(
         valid_pixel_mask,
         working_intensity.shape,
     )
+    if not isinstance(corrections_applied, bool):
+        raise TypeError("corrections_applied must be a boolean.")
     scale_uncertainty = _as_non_negative_finite_real(
         "relative_scale_uncertainty",
         relative_scale_uncertainty,
@@ -179,7 +182,7 @@ def radial_average(
         "mask_applied": masked_pixel_count > 0,
         "valid_pixel_count": valid_pixel_count,
         "masked_pixel_count": masked_pixel_count,
-        "corrections_applied": False,
+        "corrections_applied": corrections_applied,
         "absolute_scaled": False,
         "requested_q_bin_count": bin_count,
         "output_q_bin_count": output_bin_count,

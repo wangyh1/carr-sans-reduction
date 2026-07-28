@@ -15,6 +15,11 @@ from .reference_subtraction import (
     EmptyCellSubtractionResult,
     subtract_empty_cell,
 )
+from .solid_angle_correction import (
+    SolidAngleCorrectionResult,
+    apply_solid_angle_correction,
+    calculate_solid_angle_map,
+)
 from .transmission_correction import (
     TransmissionCorrectionResult,
     apply_transmission_correction,
@@ -45,10 +50,13 @@ __all__ = [
     "ResolvedQRange",
     "SIMPLIFIED_PIPELINE_VERSION",
     "ScanSnapshot",
+    "SolidAngleCorrectionResult",
     "TIME_REFERENCE_SECONDS",
     "TransmissionCorrectionResult",
     "apply_transmission_correction",
+    "apply_solid_angle_correction",
     "calculate_q_map",
+    "calculate_solid_angle_map",
     "compile_valid_pixel_mask",
     "create_q_bin_edges",
     "detect_beamstop_mask",

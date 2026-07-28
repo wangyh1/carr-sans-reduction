@@ -15,6 +15,7 @@ from .beamstop_mask import BeamstopMaskResult
 from .config import ReductionConfig
 from .normalization import NormalizationResult
 from .q_range import ResolvedQRange
+from .solid_angle_correction import SolidAngleCorrectionResult
 from .transmission_correction import TransmissionCorrectionResult
 
 
@@ -130,7 +131,11 @@ class ReductionResult:
     raw_counts: np.ndarray
     raw_variance: np.ndarray
     normalization: NormalizationResult
+    solid_angle_correction: SolidAngleCorrectionResult
     empty_cell_normalization: Optional[NormalizationResult]
+    empty_cell_solid_angle_correction: Optional[
+        SolidAngleCorrectionResult
+    ]
     reduced_intensity: np.ndarray
     reduced_variance: np.ndarray
     q_map: np.ndarray
@@ -165,6 +170,14 @@ class ReductionResult:
             )
         if not isinstance(self.normalization, NormalizationResult):
             raise TypeError("normalization must be a NormalizationResult.")
+        if not isinstance(
+            self.solid_angle_correction,
+            SolidAngleCorrectionResult,
+        ):
+            raise TypeError(
+                "solid_angle_correction must be a "
+                "SolidAngleCorrectionResult."
+            )
         if (
             self.transmission_correction is not None
             and not isinstance(
@@ -186,6 +199,17 @@ class ReductionResult:
             raise TypeError(
                 "empty_cell_normalization must be a "
                 "NormalizationResult or None."
+            )
+        if (
+            self.empty_cell_solid_angle_correction is not None
+            and not isinstance(
+                self.empty_cell_solid_angle_correction,
+                SolidAngleCorrectionResult,
+            )
+        ):
+            raise TypeError(
+                "empty_cell_solid_angle_correction must be a "
+                "SolidAngleCorrectionResult or None."
             )
         if (
             self.empty_cell_transmission_correction is not None
@@ -277,6 +301,21 @@ class ReductionResult:
                 "normalization arrays must match raw_counts shape."
             )
         if (
+            self.solid_angle_correction.intensity.shape
+            != raw_counts.shape
+        ):
+            raise ValueError(
+                "solid-angle correction arrays must match raw_counts shape."
+            )
+        if (
+            self.solid_angle_correction.input_intensity_unit
+            != self.normalization.intensity_unit
+        ):
+            raise ValueError(
+                "solid-angle correction input unit must match "
+                "normalization intensity unit."
+            )
+        if (
             self.transmission_correction is not None
             and self.transmission_correction.intensity.shape
             != raw_counts.shape
@@ -303,6 +342,15 @@ class ReductionResult:
                 "empty_cell_normalization arrays must match raw_counts shape."
             )
         if (
+            self.empty_cell_solid_angle_correction is not None
+            and self.empty_cell_solid_angle_correction.intensity.shape
+            != raw_counts.shape
+        ):
+            raise ValueError(
+                "empty-cell solid-angle correction arrays must match "
+                "raw_counts shape."
+            )
+        if (
             self.empty_cell_transmission_correction is not None
             and self.empty_cell_transmission_correction.intensity.shape
             != raw_counts.shape
@@ -319,6 +367,30 @@ class ReductionResult:
                 "empty_cell_scan and empty_cell_normalization must either "
                 "both be present or both be absent."
             )
+        if (
+            (self.empty_cell_scan is None)
+            != (self.empty_cell_solid_angle_correction is None)
+        ):
+            raise ValueError(
+                "empty_cell_scan and empty_cell_solid_angle_correction "
+                "must either both be present or both be absent."
+            )
+        if self.empty_cell_solid_angle_correction is not None:
+            if (
+                self.empty_cell_solid_angle_correction.input_intensity_unit
+                != self.empty_cell_normalization.intensity_unit
+            ):
+                raise ValueError(
+                    "empty-cell solid-angle correction input unit must "
+                    "match empty-cell normalization intensity unit."
+                )
+            if not np.array_equal(
+                self.empty_cell_solid_angle_correction.solid_angle_sr,
+                self.solid_angle_correction.solid_angle_sr,
+            ):
+                raise ValueError(
+                    "sample and empty-cell solid-angle maps must match."
+                )
         if self.config.subtract_empty_cell != (
             self.empty_cell_scan is not None
         ):
@@ -369,6 +441,14 @@ class ReductionResult:
         if self.iq_curve.source_scan_id != self.sample_scan.scan_id:
             raise ValueError(
                 "iq_curve source_scan_id must match the sample scan."
+            )
+        if (
+            self.iq_curve.intensity_unit
+            != self.solid_angle_correction.intensity_unit
+        ):
+            raise ValueError(
+                "iq_curve intensity unit must match the solid-angle "
+                "corrected intensity unit."
             )
 
         if not isinstance(self.title, str) or not self.title.strip():

@@ -206,6 +206,23 @@ def test_metadata_is_extended_without_modifying_input():
     assert curve.metadata["radial_average"]["absolute_scaled"] is False
 
 
+def test_metadata_records_whether_input_corrections_were_applied():
+    uncorrected = make_curve()
+    corrected = make_curve(corrections_applied=True)
+
+    assert uncorrected.metadata["radial_average"][
+        "corrections_applied"
+    ] is False
+    assert corrected.metadata["radial_average"][
+        "corrections_applied"
+    ] is True
+
+
+def test_corrections_applied_must_be_boolean():
+    with pytest.raises(TypeError, match="corrections_applied"):
+        make_curve(corrections_applied=1)
+
+
 def test_inputs_are_not_modified_and_result_arrays_are_read_only():
     intensity, variance, q_map, edges = make_inputs()
     original_values = [

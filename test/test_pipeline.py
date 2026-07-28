@@ -63,6 +63,56 @@ def run_reduction(
     )
 
 
+def bin_mean(result, values):
+    """Return arithmetic means using the result's q-bin assignment."""
+
+    q_values = result.q_map.ravel()
+    selected = np.asarray(values, dtype=np.float64).ravel()
+    edges = result.q_bin_edges
+    indices = np.searchsorted(edges, q_values, side="right") - 1
+    indices[q_values == edges[-1]] = len(edges) - 2
+    in_range = (
+        result.valid_pixel_mask.ravel()
+        & (q_values >= edges[0])
+        & (q_values <= edges[-1])
+    )
+    indices = indices[in_range]
+    selected = selected[in_range]
+    counts = np.bincount(indices, minlength=len(edges) - 1)
+    sums = np.bincount(
+        indices,
+        weights=selected,
+        minlength=len(edges) - 1,
+    )
+    nonempty = counts > 0
+    return sums[nonempty] / counts[nonempty]
+
+
+def bin_mean_variance(result, values):
+    """Propagate independent pixel variances through each bin mean."""
+
+    q_values = result.q_map.ravel()
+    selected = np.asarray(values, dtype=np.float64).ravel()
+    edges = result.q_bin_edges
+    indices = np.searchsorted(edges, q_values, side="right") - 1
+    indices[q_values == edges[-1]] = len(edges) - 2
+    in_range = (
+        result.valid_pixel_mask.ravel()
+        & (q_values >= edges[0])
+        & (q_values <= edges[-1])
+    )
+    indices = indices[in_range]
+    selected = selected[in_range]
+    counts = np.bincount(indices, minlength=len(edges) - 1)
+    sums = np.bincount(
+        indices,
+        weights=selected,
+        minlength=len(edges) - 1,
+    )
+    nonempty = counts > 0
+    return sums[nonempty] / counts[nonempty] ** 2
+
+
 def test_reduce_scan_returns_complete_result_and_curve():
     result = run_reduction()
     curve = result.iq_curve
@@ -76,17 +126,20 @@ def test_reduce_scan_returns_complete_result_and_curve():
     assert result.title == "sample_001 I(Q)"
     assert result.completed_at.utcoffset() == timedelta(hours=8)
     assert curve.source_scan_id == "sample_001"
-    assert curve.intensity_unit == "counts"
-    np.testing.assert_allclose(curve.intensity, 10.0)
+    assert result.solid_angle_correction is not None
+    assert result.empty_cell_solid_angle_correction is None
+    assert curve.intensity_unit == "counts_per_sr"
+    factor = result.solid_angle_correction.inverse_solid_angle_per_sr
+    np.testing.assert_allclose(curve.intensity, bin_mean(result, 10.0 * factor))
     np.testing.assert_allclose(
         curve.uncertainty,
-        np.sqrt(10.0 / curve.n_pixels),
+        np.sqrt(bin_mean_variance(result, 10.0 * factor ** 2)),
     )
     assert np.sum(curve.n_pixels) == 16
     np.testing.assert_array_equal(result.raw_counts, 10.0)
     np.testing.assert_array_equal(result.raw_variance, 10.0)
-    np.testing.assert_array_equal(result.reduced_intensity, 10.0)
-    np.testing.assert_array_equal(result.reduced_variance, 10.0)
+    np.testing.assert_allclose(result.reduced_intensity, 10.0 * factor)
+    np.testing.assert_allclose(result.reduced_variance, 10.0 * factor ** 2)
     assert result.raw_counts.flags.writeable is False
     assert result.q_map.flags.writeable is False
     assert result.configured_valid_pixel_mask.flags.writeable is False
@@ -97,7 +150,7 @@ def test_reduce_scan_returns_complete_result_and_curve():
 
 
 @pytest.mark.parametrize(
-    ("mode", "expected_intensity", "expected_unit"),
+    ("mode", "expected_intensity", "expected_input_unit"),
     [
         ("none", 10.0, "counts"),
         ("time", 20.0, "counts_per_hour"),
@@ -105,16 +158,21 @@ def test_reduce_scan_returns_complete_result_and_curve():
     ],
 )
 def test_pipeline_applies_configured_normalization(
-        mode, expected_intensity, expected_unit
+        mode, expected_intensity, expected_input_unit
 ):
     result = run_reduction(
         config=make_config(normalization_mode=mode)
     )
 
+    factor = result.solid_angle_correction.inverse_solid_angle_per_sr
     np.testing.assert_allclose(
-        result.iq_curve.intensity, expected_intensity
+        result.iq_curve.intensity,
+        bin_mean(result, expected_intensity * factor),
     )
-    assert result.normalization.intensity_unit == expected_unit
+    assert result.normalization.intensity_unit == expected_input_unit
+    assert result.iq_curve.intensity_unit == (
+        f"{expected_input_unit}_per_sr"
+    )
     assert result.provenance["normalization"]["mode"] == mode
 
 
@@ -130,12 +188,16 @@ def test_pipeline_applies_sample_transmission_and_propagates_variance():
     assert result.transmission_correction.transmission == 0.5
     assert result.transmission_correction.correction_factor == 2.0
     assert result.empty_cell_transmission_correction is None
-    np.testing.assert_allclose(result.reduced_intensity, 20.0)
-    np.testing.assert_allclose(result.reduced_variance, 40.0)
-    np.testing.assert_allclose(result.iq_curve.intensity, 20.0)
+    factor = result.solid_angle_correction.inverse_solid_angle_per_sr
+    np.testing.assert_allclose(result.reduced_intensity, 20.0 * factor)
+    np.testing.assert_allclose(result.reduced_variance, 40.0 * factor ** 2)
+    np.testing.assert_allclose(
+        result.iq_curve.intensity,
+        bin_mean(result, 20.0 * factor),
+    )
     np.testing.assert_allclose(
         result.iq_curve.uncertainty,
-        np.sqrt(40.0 / result.iq_curve.n_pixels),
+        np.sqrt(bin_mean_variance(result, 40.0 * factor ** 2)),
     )
     provenance = result.provenance["transmission_correction"]
     assert provenance["sample"] == {
@@ -160,12 +222,16 @@ def test_monitor_uncertainty_combines_pixel_and_shared_scale_terms():
     curve = result.iq_curve
 
     scale_factor = 1_000_000 / scan.monitor_counts
-    mean_intensity = 10.0 * scale_factor
-    expected_statistical_variance = (
-        10.0 * scale_factor ** 2 / curve.n_pixels
+    factor = result.solid_angle_correction.inverse_solid_angle_per_sr
+    corrected_intensity = 10.0 * scale_factor * factor
+    corrected_variance = 10.0 * scale_factor ** 2 * factor ** 2
+    expected_statistical_variance = bin_mean_variance(
+        result,
+        corrected_variance,
     )
     expected_scale_variance = (
-        mean_intensity / np.sqrt(scan.monitor_counts)
+        bin_mean(result, corrected_intensity)
+        / np.sqrt(scan.monitor_counts)
     ) ** 2
     np.testing.assert_allclose(
         curve.uncertainty,
@@ -183,10 +249,18 @@ def test_pipeline_records_resolved_provenance_and_config_snapshot():
         "raw_variance_model": "poisson_counts",
         "detector_shape": [4, 4],
         "mask_applied": False,
-        "corrections_applied": False,
+        "corrections_applied": True,
         "absolute_scaled": False,
     }
     assert provenance["reduction_config"]["wavelength_angstrom"] == 5.0
+    assert "apply_solid_angle" not in provenance["reduction_config"]
+    assert provenance["solid_angle_correction"]["status"] == (
+        "always_applied"
+    )
+    assert provenance["solid_angle_correction"]["solid_angle_unit"] == "sr"
+    assert result.iq_curve.metadata["radial_average"][
+        "corrections_applied"
+    ] is True
     assert provenance["q_range"]["q_min_source"] == "auto"
     assert provenance["q_range"]["q_max_source"] == "auto"
     assert provenance["q_range"]["requested_bin_count"] == 2
@@ -270,7 +344,11 @@ def test_pipeline_auto_masks_beamstop_after_empty_cell_subtraction():
     )
     np.testing.assert_allclose(
         result.reduced_intensity[distance > 5.5],
-        100.0,
+        (
+            100.0
+            * result.solid_angle_correction
+            .inverse_solid_angle_per_sr[distance > 5.5]
+        ),
     )
     np.testing.assert_array_equal(
         result.configured_valid_pixel_mask,
@@ -384,12 +462,17 @@ def test_pipeline_subtracts_empty_cell_and_adds_poisson_variances():
 
     assert result.empty_cell_scan.scan_id == "empty"
     assert result.empty_cell_normalization is not None
-    np.testing.assert_allclose(result.reduced_intensity, 7.0)
-    np.testing.assert_allclose(result.reduced_variance, 13.0)
-    np.testing.assert_allclose(result.iq_curve.intensity, 7.0)
+    assert result.empty_cell_solid_angle_correction is not None
+    factor = result.solid_angle_correction.inverse_solid_angle_per_sr
+    np.testing.assert_allclose(result.reduced_intensity, 7.0 * factor)
+    np.testing.assert_allclose(result.reduced_variance, 13.0 * factor ** 2)
+    np.testing.assert_allclose(
+        result.iq_curve.intensity,
+        bin_mean(result, 7.0 * factor),
+    )
     np.testing.assert_allclose(
         result.iq_curve.uncertainty,
-        np.sqrt(13.0 / result.iq_curve.n_pixels),
+        np.sqrt(bin_mean_variance(result, 13.0 * factor ** 2)),
     )
     assert (
         result.provenance["reference_subtraction"]["empty_cell_status"]
@@ -422,20 +505,26 @@ def test_pipeline_corrects_each_scan_before_empty_cell_subtraction():
 
     assert result.transmission_correction is not None
     assert result.empty_cell_transmission_correction is not None
+    factor = result.solid_angle_correction.inverse_solid_angle_per_sr
     np.testing.assert_allclose(
         result.transmission_correction.intensity,
-        20.0,
+        20.0 * factor,
     )
     np.testing.assert_allclose(
         result.empty_cell_transmission_correction.intensity,
-        4.0,
+        4.0 * factor,
     )
-    np.testing.assert_allclose(result.reduced_intensity, 16.0)
+    np.testing.assert_allclose(result.reduced_intensity, 16.0 * factor)
     np.testing.assert_allclose(
         result.reduced_variance,
-        10.0 / 0.5 ** 2 + 3.0 / 0.75 ** 2,
+        (
+            10.0 / 0.5 ** 2 + 3.0 / 0.75 ** 2
+        ) * factor ** 2,
     )
-    np.testing.assert_allclose(result.iq_curve.intensity, 16.0)
+    np.testing.assert_allclose(
+        result.iq_curve.intensity,
+        bin_mean(result, 16.0 * factor),
+    )
     assert result.provenance["transmission_correction"][
         "empty_cell"
     ] == {
@@ -469,13 +558,20 @@ def test_empty_cell_monitor_uncertainties_are_propagated_independently():
     )
     curve = result.iq_curve
 
-    expected_intensity = 10.0 * 2.0 - 4.0 * 4.0
-    expected_statistical_variance = (
-        10.0 * 2.0 ** 2 + 4.0 * 4.0 ** 2
-    ) / curve.n_pixels
+    factor = result.solid_angle_correction.inverse_solid_angle_per_sr
+    sample_component = 10.0 * 2.0 * factor
+    empty_component = 4.0 * 4.0 * factor
+    expected_intensity = bin_mean(
+        result,
+        sample_component - empty_component,
+    )
+    expected_statistical_variance = bin_mean_variance(
+        result,
+        (10.0 * 2.0 ** 2 + 4.0 * 4.0 ** 2) * factor ** 2,
+    )
     expected_scale_variance = (
-        (20.0 / np.sqrt(500_000)) ** 2
-        + (16.0 / np.sqrt(250_000)) ** 2
+        (bin_mean(result, sample_component) / np.sqrt(500_000)) ** 2
+        + (bin_mean(result, empty_component) / np.sqrt(250_000)) ** 2
     )
     np.testing.assert_allclose(curve.intensity, expected_intensity)
     np.testing.assert_allclose(
@@ -518,13 +614,20 @@ def test_transmission_corrected_monitor_uncertainties_use_scaled_components():
     )
     curve = result.iq_curve
 
-    expected_intensity = 40.0 - 20.0
-    expected_statistical_variance = (160.0 + 100.0) / (
-        curve.n_pixels
+    factor = result.solid_angle_correction.inverse_solid_angle_per_sr
+    sample_component = 40.0 * factor
+    empty_component = 20.0 * factor
+    expected_intensity = bin_mean(
+        result,
+        sample_component - empty_component,
+    )
+    expected_statistical_variance = bin_mean_variance(
+        result,
+        (160.0 + 100.0) * factor ** 2,
     )
     expected_scale_variance = (
-        (40.0 / np.sqrt(500_000)) ** 2
-        + (20.0 / np.sqrt(250_000)) ** 2
+        (bin_mean(result, sample_component) / np.sqrt(500_000)) ** 2
+        + (bin_mean(result, empty_component) / np.sqrt(250_000)) ** 2
     )
     np.testing.assert_allclose(curve.intensity, expected_intensity)
     np.testing.assert_allclose(
@@ -556,12 +659,16 @@ def test_empty_cell_scans_use_their_own_count_times():
         ),
     )
 
-    np.testing.assert_allclose(result.reduced_intensity, 8.0)
-    np.testing.assert_allclose(result.reduced_variance, 88.0)
-    np.testing.assert_allclose(result.iq_curve.intensity, 8.0)
+    factor = result.solid_angle_correction.inverse_solid_angle_per_sr
+    np.testing.assert_allclose(result.reduced_intensity, 8.0 * factor)
+    np.testing.assert_allclose(result.reduced_variance, 88.0 * factor ** 2)
+    np.testing.assert_allclose(
+        result.iq_curve.intensity,
+        bin_mean(result, 8.0 * factor),
+    )
     np.testing.assert_allclose(
         result.iq_curve.uncertainty,
-        np.sqrt(88.0 / result.iq_curve.n_pixels),
+        np.sqrt(bin_mean_variance(result, 88.0 * factor ** 2)),
     )
 
 
@@ -572,6 +679,19 @@ def test_pipeline_requires_matching_empty_cell_detector_shape():
     )
 
     with pytest.raises(ValueError, match="detector shapes must match"):
+        run_reduction(
+            empty_cell=empty_cell,
+            config=make_config(subtract_empty_cell=True),
+        )
+
+
+def test_pipeline_requires_matching_empty_cell_detector_position():
+    empty_cell = make_scan(
+        scan_id="empty",
+        motor_positions=(501, 0),
+    )
+
+    with pytest.raises(ValueError, match="motor positions must match"):
         run_reduction(
             empty_cell=empty_cell,
             config=make_config(subtract_empty_cell=True),
@@ -633,7 +753,6 @@ def test_reduction_inputs_rejects_invalid_masks(
         ({"subtract_blocked_beam": True}, "subtract_blocked_beam"),
         ({"subtract_dark_current": True}, "subtract_dark_current"),
         ({"apply_sensitivity": True}, "apply_sensitivity"),
-        ({"apply_solid_angle": True}, "apply_solid_angle"),
         ({"apply_thickness": True, "sample_thickness_cm": 0.1},
          "apply_thickness"),
         ({"absolute_scale_method": "factor", "absolute_scale_factor": 2.0},

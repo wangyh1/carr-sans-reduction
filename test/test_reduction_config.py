@@ -196,7 +196,6 @@ def test_choice_fields_must_be_strings(field_name):
         "subtract_blocked_beam",
         "subtract_dark_current",
         "apply_sensitivity",
-        "apply_solid_angle",
         "apply_transmission",
         "subtract_empty_cell",
         "apply_thickness",
@@ -205,6 +204,15 @@ def test_choice_fields_must_be_strings(field_name):
 def test_correction_flags_must_be_booleans(field_name):
     with pytest.raises(TypeError, match=field_name):
         make_config(**{field_name: 1})
+
+
+def test_solid_angle_correction_has_no_configuration_flag():
+    config = make_config()
+
+    assert not hasattr(config, "apply_solid_angle")
+    assert "apply_solid_angle" not in asdict(config)
+    with pytest.raises(TypeError, match="apply_solid_angle"):
+        make_config(apply_solid_angle=False)
 
 
 @pytest.mark.parametrize(

@@ -21,8 +21,11 @@ from .q_range import (
     resolve_q_range,
 )
 from .radial_average import radial_average
-from .reference_subtraction import subtract_empty_cell
 from .result import ReductionInputs, ReductionResult, ScanSnapshot
+from .solid_angle_correction import (
+    SolidAngleCorrectionResult,
+    apply_solid_angle_correction,
+)
 from .transmission_correction import (
     TransmissionCorrectionResult,
     apply_transmission_correction,
@@ -33,13 +36,12 @@ logger = logging.getLogger(__name__)
 
 _BEIJING_TIMEZONE = timezone(timedelta(hours=8))
 
-SIMPLIFIED_PIPELINE_VERSION = 5
+SIMPLIFIED_PIPELINE_VERSION = 6
 
 _UNSUPPORTED_CORRECTION_FLAGS = (
     "subtract_blocked_beam",
     "subtract_dark_current",
     "apply_sensitivity",
-    "apply_solid_angle",
     "apply_thickness",
 )
 
@@ -58,9 +60,11 @@ def reduce_scan(
     calculates the detector q-map, resolves q-bin edges, and performs
     optionally masked unweighted radial averaging.
 
-    Transmission correction is applied independently to normalized sample
-    and empty-cell data before optional empty-cell subtraction.  The
-    The configured and automatic beamstop masks are combined before q-range
+    Solid-angle correction is always applied independently to normalized
+    sample and empty-cell data, converting intensities to values per
+    steradian.  Transmission correction is then optionally applied to each
+    scan before empty-cell subtraction.  The configured and automatic
+    beamstop masks are combined before q-range
     resolution.  The final valid-pixel mask affects q coverage and radial
     averaging without modifying detector arrays.  Other scientific
     corrections and absolute scaling remain outside this simplified
@@ -102,13 +106,28 @@ def reduce_scan(
         normalized.intensity_unit,
     )
 
+    solid_angle_correction = apply_solid_angle_correction(
+        normalized.intensity,
+        normalized.variance,
+        config=config,
+        intensity_unit=normalized.intensity_unit,
+    )
+    logger.debug(
+        "Sample solid-angle correction completed: "
+        "solid_angle_min_sr=%.12g solid_angle_max_sr=%.12g "
+        "intensity_unit=%s",
+        float(np.min(solid_angle_correction.solid_angle_sr)),
+        float(np.max(solid_angle_correction.solid_angle_sr)),
+        solid_angle_correction.intensity_unit,
+    )
+
     transmission_correction = None
-    working_sample_intensity = normalized.intensity
-    working_sample_variance = normalized.variance
+    working_sample_intensity = solid_angle_correction.intensity
+    working_sample_variance = solid_angle_correction.variance
     if config.apply_transmission:
         transmission_correction = apply_transmission_correction(
-            normalized.intensity,
-            normalized.variance,
+            working_sample_intensity,
+            working_sample_variance,
             transmission=config.sample_transmission,
         )
         working_sample_intensity = transmission_correction.intensity
@@ -121,6 +140,7 @@ def reduce_scan(
         )
 
     empty_cell_normalization = None
+    empty_cell_solid_angle_correction = None
     empty_cell_transmission_correction = None
     reduced_intensity = working_sample_intensity
     reduced_variance = working_sample_variance
@@ -143,11 +163,23 @@ def reduce_scan(
         )
         working_empty_cell_intensity = empty_cell_normalization.intensity
         working_empty_cell_variance = empty_cell_normalization.variance
+        empty_cell_solid_angle_correction = apply_solid_angle_correction(
+            working_empty_cell_intensity,
+            working_empty_cell_variance,
+            config=config,
+            intensity_unit=empty_cell_normalization.intensity_unit,
+        )
+        working_empty_cell_intensity = (
+            empty_cell_solid_angle_correction.intensity
+        )
+        working_empty_cell_variance = (
+            empty_cell_solid_angle_correction.variance
+        )
         if config.apply_transmission:
             empty_cell_transmission_correction = (
                 apply_transmission_correction(
-                    empty_cell_normalization.intensity,
-                    empty_cell_normalization.variance,
+                    working_empty_cell_intensity,
+                    working_empty_cell_variance,
                     transmission=config.empty_cell_transmission,
                 )
             )
@@ -164,23 +196,15 @@ def reduce_scan(
                 empty_cell_transmission_correction.correction_factor,
             )
 
-        if config.apply_transmission:
-            (
-                reduced_intensity,
-                reduced_variance,
-            ) = _subtract_independent_signals(
-                working_sample_intensity,
-                working_sample_variance,
-                working_empty_cell_intensity,
-                working_empty_cell_variance,
-            )
-        else:
-            subtraction = subtract_empty_cell(
-                normalized,
-                empty_cell_normalization,
-            )
-            reduced_intensity = subtraction.intensity
-            reduced_variance = subtraction.variance
+        (
+            reduced_intensity,
+            reduced_variance,
+        ) = _subtract_independent_signals(
+            working_sample_intensity,
+            working_sample_variance,
+            working_empty_cell_intensity,
+            working_empty_cell_variance,
+        )
         relative_scale_uncertainty = 0.0
         scale_uncertainty_components = {
             "sample_scattering": (
@@ -248,8 +272,12 @@ def reduce_scan(
         scan=scan,
         config=config,
         normalized=normalized,
+        solid_angle_correction=solid_angle_correction,
         transmission_correction=transmission_correction,
         empty_cell_normalization=empty_cell_normalization,
+        empty_cell_solid_angle_correction=(
+            empty_cell_solid_angle_correction
+        ),
         empty_cell_transmission_correction=(
             empty_cell_transmission_correction
         ),
@@ -273,8 +301,9 @@ def reduce_scan(
         q_map,
         q_bin_edges,
         source_scan_id=scan.scan_id,
-        intensity_unit=normalized.intensity_unit,
+        intensity_unit=solid_angle_correction.intensity_unit,
         valid_pixel_mask=valid_pixel_mask,
+        corrections_applied=True,
         relative_scale_uncertainty=relative_scale_uncertainty,
         scale_uncertainty_components=scale_uncertainty_components,
         metadata=result_metadata,
@@ -295,8 +324,12 @@ def reduce_scan(
         raw_counts=raw_counts,
         raw_variance=raw_variance,
         normalization=normalized,
+        solid_angle_correction=solid_angle_correction,
         transmission_correction=transmission_correction,
         empty_cell_normalization=empty_cell_normalization,
+        empty_cell_solid_angle_correction=(
+            empty_cell_solid_angle_correction
+        ),
         empty_cell_transmission_correction=(
             empty_cell_transmission_correction
         ),
@@ -386,6 +419,20 @@ def _validate_reference_inputs(
         raise ValueError(
             "sample and empty-cell detector shapes must match."
         )
+    sample_motor_positions = inputs.sample_scattering.motor_positions
+    empty_cell_motor_positions = (
+        None if empty_cell is None else empty_cell.motor_positions
+    )
+    if (
+        empty_cell is not None
+        and sample_motor_positions is not None
+        and empty_cell_motor_positions is not None
+        and empty_cell_motor_positions[0] != sample_motor_positions[0]
+    ):
+        raise ValueError(
+            "sample and empty-cell detector motor positions must match "
+            "for a shared solid-angle map."
+        )
 
 
 def _as_poisson_counts(
@@ -461,8 +508,12 @@ def _build_metadata(
         scan: Scan,
         config: ReductionConfig,
         normalized: NormalizationResult,
+        solid_angle_correction: SolidAngleCorrectionResult,
         transmission_correction: Optional[TransmissionCorrectionResult],
         empty_cell_normalization: Optional[NormalizationResult],
+        empty_cell_solid_angle_correction: Optional[
+            SolidAngleCorrectionResult
+        ],
         empty_cell_transmission_correction: Optional[
             TransmissionCorrectionResult
         ],
@@ -488,9 +539,7 @@ def _build_metadata(
         "raw_variance_model": "poisson_counts",
         "detector_shape": list(scan.detector_shape),
         "mask_applied": bool(np.any(~valid_pixel_mask)),
-        "corrections_applied": (
-            config.subtract_empty_cell or config.apply_transmission
-        ),
+        "corrections_applied": True,
         "absolute_scaled": False,
     }
     result["reduction_config"] = asdict(config)
@@ -502,6 +551,47 @@ def _build_metadata(
         "intensity_unit": normalized.intensity_unit,
         "relative_scale_uncertainty": (
             normalized.relative_scale_uncertainty
+        ),
+    }
+    result["solid_angle_correction"] = {
+        "status": "always_applied",
+        "operation": "detector_intensity_divided_by_pixel_solid_angle",
+        "application_order": (
+            "per_scan_after_normalization_before_optional_"
+            "transmission_and_empty_cell_subtraction"
+        ),
+        "geometry_model": "flat_rectangular_detector",
+        "pixel_approximation": "pixel_center_differential_area",
+        "solid_angle_unit": "sr",
+        "inverse_solid_angle_unit": "1/sr",
+        "formula": "A*L/(L^2+x^2+y^2)^(3/2)",
+        "pixel_variance_model": (
+            "divide_independent_pixel_variance_by_solid_angle_squared"
+        ),
+        "sample": {
+            "input_intensity_unit": (
+                solid_angle_correction.input_intensity_unit
+            ),
+            "output_intensity_unit": solid_angle_correction.intensity_unit,
+            "solid_angle_min_sr": float(
+                np.min(solid_angle_correction.solid_angle_sr)
+            ),
+            "solid_angle_max_sr": float(
+                np.max(solid_angle_correction.solid_angle_sr)
+            ),
+        },
+        "empty_cell": (
+            None
+            if empty_cell_solid_angle_correction is None
+            else {
+                "input_intensity_unit": (
+                    empty_cell_solid_angle_correction
+                    .input_intensity_unit
+                ),
+                "output_intensity_unit": (
+                    empty_cell_solid_angle_correction.intensity_unit
+                ),
+            }
         ),
     }
     valid_pixel_count = int(np.count_nonzero(valid_pixel_mask))
@@ -548,7 +638,7 @@ def _build_metadata(
     if transmission_correction is not None:
         result["transmission_correction"] = {
             "operation": (
-                "normalized_intensity_divided_by_transmission"
+                "solid_angle_corrected_intensity_divided_by_transmission"
             ),
             "application_order": (
                 "per_scan_before_optional_empty_cell_subtraction"
@@ -596,7 +686,10 @@ def _build_metadata(
                 "transmission_corrected_sample_minus_"
                 "transmission_corrected_empty_cell"
                 if config.apply_transmission
-                else "normalized_sample_minus_normalized_empty_cell"
+                else (
+                    "solid_angle_corrected_sample_minus_"
+                    "solid_angle_corrected_empty_cell"
+                )
             )
             if empty_cell_normalization is not None
             else None
@@ -606,7 +699,10 @@ def _build_metadata(
                 "sum_of_independent_transmission_scaled_"
                 "poisson_variances"
                 if config.apply_transmission
-                else "sum_of_independent_scaled_poisson_variances"
+                else (
+                    "sum_of_independent_solid_angle_scaled_"
+                    "poisson_variances"
+                )
             )
             if empty_cell_normalization is not None
             else None

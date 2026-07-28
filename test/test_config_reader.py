@@ -227,6 +227,17 @@ def test_unknown_field_is_rejected(tmp_path):
         )
 
 
+@pytest.mark.parametrize("value", ["true", "false"])
+def test_solid_angle_flag_is_rejected_as_unknown(tmp_path, value):
+    with pytest.raises(ValueError, match="apply_solid_angle"):
+        read_reduction_config(
+            make_config(tmp_path, f"apply_solid_angle: {value}"),
+            scan=make_scan(),
+            wavelength_angstrom=5.0,
+            beam_center=(63.5, 63.5),
+        )
+
+
 @pytest.mark.parametrize(
     "derived_field",
     [

@@ -40,7 +40,6 @@ class ReductionConfig:
     subtract_blocked_beam: bool = False
     subtract_dark_current: bool = False
     apply_sensitivity: bool = False
-    apply_solid_angle: bool = False
     apply_transmission: bool = False
     subtract_empty_cell: bool = False
     apply_thickness: bool = False
@@ -69,7 +68,6 @@ class ReductionConfig:
         "subtract_blocked_beam",
         "subtract_dark_current",
         "apply_sensitivity",
-        "apply_solid_angle",
         "apply_transmission",
         "subtract_empty_cell",
         "apply_thickness",

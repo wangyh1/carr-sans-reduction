@@ -7,9 +7,9 @@
 当前 pipeline 只完成：
 
 ```text
-样品原始计数 ─→ 泊松方差 ─→ 独立归一化 ─→ 可选 I/T ─┐
-                                                         ├→ 可选空 Cell 扣除
-空 Cell 计数 ─→ 泊松方差 ─→ 独立归一化 ─→ 可选 I/T ─┘
+样品原始计数 ─→ 泊松方差 ─→ 独立归一化 ─→ I/Ω ─→ 可选 I/T ─┐
+                                                                ├→ 可选空 Cell 扣除
+空 Cell 计数 ─→ 泊松方差 ─→ 独立归一化 ─→ I/Ω ─→ 可选 I/T ─┘
 → 可选 beamstop 阴影自动 mask
 → q-map
 → 配置 mask 与自动 mask 合并
@@ -20,15 +20,16 @@
 
 以下功能仍不参与计算：
 
-- dark current、探测器灵敏度和立体角校正；
+- dark current 和探测器灵敏度校正；
 - 厚度校正；
 - 独立 blocked-beam 测量的数值扣除；
 - 绝对强度标定；
 - q 分辨率及 `Sigma Q`。
 
 配置中启用未实现步骤，或向 pipeline 传入 blocked beam 测量，都会抛出
-`NotImplementedError`。透射率测量和归约矫正均已实现，但测量报告不会
-自动改写归约配置，审核后的标量仍需显式写入 YAML。
+`NotImplementedError`。立体角修正始终执行，没有 YAML flag 或 CLI
+停用选项。透射率测量和归约矫正均已实现，但测量报告不会自动改写归约
+配置，审核后的标量仍需显式写入 YAML。
 
 ## 2. 模块结构
 
@@ -55,6 +56,7 @@ src/sans_reduction/
     ├── beamstop_mask.py
     ├── mask.py
     ├── normalization.py
+    ├── solid_angle_correction.py
     ├── q_mapping.py
     ├── q_range.py
     ├── radial_average.py
@@ -111,6 +113,8 @@ pipeline 返回一个不可变的 [`ReductionResult`](../src/sans_reduction/redu
 - 完整 `ReductionConfig`；
 - `raw_counts` 和泊松 `raw_variance`；
 - 样品及可选空 Cell 的 `NormalizationResult`；
+- 必有样品及可选空 Cell `SolidAngleCorrectionResult`，包含每像素立体角、
+  立体角倒数和每球面度二维强度/方差；
 - 可选样品及空 Cell `TransmissionCorrectionResult`；
 - 最终 `reduced_intensity` 和 `reduced_variance`；
 - 配置 `configured_valid_pixel_mask`、可选 `BeamstopMaskResult` 和最终只读
@@ -141,15 +145,17 @@ result = reduce_scan(
 3. 将有限、非负探测器数据复制为 `float64 raw_counts`；
 4. 令 `raw_variance = raw_counts`，采用独立泊松像素方差；
 5. 分别对样品和可选空 Cell 调用 `normalize_detector_data()`；
-6. 启用透射率矫正时，分别调用 `apply_transmission_correction()`；
-7. 启用空 Cell 扣除时，强度相减、独立像素方差相加；
-8. 启用 `auto_mask_beamstop` 时，在扣除后的二维强度上自适应检测束芯暗
+6. 分别调用 `apply_solid_angle_correction()`，强制把样品和空 Cell
+   转换为每球面度强度；
+7. 启用透射率矫正时，分别调用 `apply_transmission_correction()`；
+8. 启用空 Cell 扣除时，强度相减、独立像素方差相加；
+9. 启用 `auto_mask_beamstop` 时，在扣除后的二维强度上自适应检测束芯暗
    连通域，并与配置有效像素 mask 合并；
-9. 调用 `calculate_q_map()`；
-10. 使用最终 mask 调用 `resolve_q_range()` 和 `create_q_bin_edges()`；
-11. 使用同一最终 mask 调用 `radial_average()`，分别传播样品和空 Cell 的
+10. 调用 `calculate_q_map()`；
+11. 使用最终 mask 调用 `resolve_q_range()` 和 `create_q_bin_edges()`；
+12. 使用同一最终 mask 调用 `radial_average()`，分别传播样品和空 Cell 的
     monitor 相关尺度误差；
-12. 生成一次北京时间完成时间并构建 `ReductionResult`。
+13. 生成一次北京时间完成时间并构建 `ReductionResult`。
 
 ### 4.1 归一化
 
@@ -159,14 +165,36 @@ result = reduce_scan(
 
 强度乘 `scale`，独立像素方差乘 `scale²`。monitor 分母的共享泊松不确定度单独记录为 `1/sqrt(monitor_counts)`，径向平均时作为相关尺度项合并，避免把同一分母误当作独立像素噪声。
 
-### 4.2 透射率矫正
+### 4.2 立体角修正
 
-[`apply_transmission_correction()`](../src/sans_reduction/reduction/transmission_correction.py)
-作用于已经归一化的二维数据：
+[`apply_solid_angle_correction()`](../src/sans_reduction/reduction/solid_angle_correction.py)
+将探测器视为垂直入射束的平面矩形像素。对面积
+`A = pixel_size_x_mm * pixel_size_y_mm`、样探距 `L` 和像素中心径向偏移
+`r`：
 
 ```text
-I_corrected = I_normalized / T
-V_corrected = V_normalized / T²
+Omega = A * L / (L² + r²)^(3/2)
+I_per_sr = I_normalized / Omega
+V_per_sr = V_normalized / Omega²
+```
+
+`Omega` 单位为 sr。该步骤始终执行，不读取配置开关，也没有 CLI
+停用入口。样品与空 Cell 使用同一几何矩阵；若两次扫描记录的探测器电机
+位置不同，pipeline 拒绝逐像素扣除。输出单位依次为 `counts_per_sr`、
+`counts_per_hour_per_sr` 或 `counts_per_million_monitor_per_sr`。
+
+这是像素中心微分面积近似，适用于当前平面探测器模型。结果是归一化计数
+每球面度；在完成灵敏度、厚度和绝对标定之前，不能解释为 `cm^-1` 绝对
+微分散射截面。
+
+### 4.3 透射率矫正
+
+[`apply_transmission_correction()`](../src/sans_reduction/reduction/transmission_correction.py)
+作用于已经转换为每球面度的二维数据：
+
+```text
+I_corrected = I_per_sr / T
+V_corrected = V_per_sr / T²
 ```
 
 启用 `apply_transmission` 时必须提供正且有限的 `sample_transmission`。
@@ -176,7 +204,7 @@ V_corrected = V_normalized / T²
 精确量。monitor 的相对尺度不确定度在乘以 `1/T` 后保持不变，径向平均
 使用矫正后的样品和空 Cell 强度分别传播。
 
-### 4.3 q-map 与 q 范围
+### 4.4 q-map 与 q 范围
 
 q-map 使用波长、样品到探测器距离、像素尺寸和束流中心计算每个像素的散射矢量模。像素坐标遵循 NumPy 的 `detector_data[y, x]`。
 
@@ -184,19 +212,19 @@ q-map 使用波长、样品到探测器距离、像素尺寸和束流中心计�
 手动 `q_min` 或 `q_max` 必须落在 mask 后的自动覆盖范围内，不会被静默
 裁剪。bin edges 可为线性或对数。
 
-### 4.4 径向平均
+### 4.5 径向平均
 
 当前支持有效像素 mask，但不使用加权平均。mask 只参与像素选择，不修改
 任何二维强度或方差数组。每个非空 bin 保存：
 
 - bin 内 q 的算术平均；
-- bin 内归一化强度的算术平均；
+- bin 内每球面度强度的算术平均；
 - 独立像素方差传播及共享 monitor 尺度项得到的 `Sigma I(Q)`；
 - 参与像素数。
 
 空 bin 从最终 `IqCurve` 删除。尚无 q-resolution 模型，因此不生成 `Sigma Q`。
 
-### 4.5 Mask 定义
+### 4.6 Mask 定义
 
 `read_mask_definition()` 严格读取版本化 YAML，生成不可变
 `MaskDefinition`；`compile_valid_pixel_mask()` 根据样品探测器尺寸生成
@@ -204,7 +232,7 @@ q-map 使用波长、样品到探测器距离、像素尺寸和束流中心计�
 `edge`，所有启用区域取并集。解析器拒绝重复键、未知字段、重复区域名、
 越界坐标、无效边缘宽度和探测器尺寸不匹配，不兼容旧式布尔矩阵文件。
 
-### 4.6 Beamstop 阴影自动 mask
+### 4.7 Beamstop 阴影自动 mask
 
 `auto_mask_beamstop: true` 启用无仪器尺寸参数的
 `detect_beamstop_mask()`。检测在空 Cell 扣除后、q-map 之前执行：
@@ -288,10 +316,16 @@ output/snapshots/<sample_scan_id>.h5
 │   ├── raw_variance
 │   ├── normalized_intensity
 │   ├── normalized_variance
+│   ├── solid_angle_sr
+│   ├── inverse_solid_angle_per_sr
+│   ├── solid_angle_corrected_intensity
+│   ├── solid_angle_corrected_variance
+│   ├── solid_angle_correction_json
 │   ├── transmission_corrected_intensity [optional]
 │   ├── transmission_corrected_variance [optional]
 │   ├── transmission_correction_json [optional]
 │   ├── empty_cell_transmission_corrected_* [optional]
+│   ├── empty_cell_solid_angle_corrected_* [optional]
 │   ├── configured_valid_pixel_mask
 │   ├── beamstop_shadow_mask
 │   ├── beamstop_detection_json
@@ -342,9 +376,9 @@ output/snapshots/<id>.h5
 当前空 Cell 扣除顺序为：
 
 ```text
-sample raw counts ─→ independent normalization ─→ optional / T_sample ─┐
-                                                                       ├→ sample - empty Cell
-empty Cell counts ─→ independent normalization ─→ optional / T_empty ─┘
+sample raw counts ─→ independent normalization ─→ / Ω ─→ optional / T_sample ─┐
+                                                                              ├→ sample - empty Cell
+empty Cell counts ─→ independent normalization ─→ / Ω ─→ optional / T_empty ─┘
 ```
 
 样品与空 Cell 使用各自的 monitor counts 或计数时间，以及各自的透射率。
@@ -354,7 +388,7 @@ monitor 分母引入的相关尺度误差在径向平均时分别传播。厚度
 
 - CLI 使用 `--empty-cell FILE` 提供背景文件；
 - `subtract_empty_cell: true` 与 `empty_cell_scattering` 必须同时存在；
-- 样品和空 Cell 探测器矩阵形状必须一致；
+- 样品和空 Cell 探测器矩阵形状及探测器电机位置必须一致；
 - HDF5 保存空 Cell 原始数据、归一化结果、可选透射率矫正中间量、最终
   扣除矩阵和 `subtraction_status=applied`；
 - blocked beam 仍保留组和 `subtraction_status=not_implemented`。
@@ -414,7 +448,7 @@ sans-reduce calculate-transmission direct.txt transmitted.txt `
 配置文件在该命令中只提供 `normalization_mode`。生成报告不会自动改写
 配置；审核后的 `transmission.value` 可作为 `sample_transmission` 或
 `empty_cell_transmission`。将 `apply_transmission` 设为 `true` 后，
-归约会读取这些标量，并按第 4.2 节的规则在空 Cell 扣除之前矫正二维数据。
+归约会读取这些标量，并按第 4.3 节的规则在空 Cell 扣除之前矫正二维数据。
 
 ## 10. 束流中心标定
 
