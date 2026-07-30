@@ -134,29 +134,6 @@ def test_reduce_parser_requires_all_three_yaml_documents(tmp_path):
         ])
 
 
-@pytest.mark.parametrize(
-    "legacy_option",
-    ["--wavelength", "--beam-center", "--mask", "--empty-cell", "--config"],
-)
-def test_reduce_parser_rejects_legacy_per_measurement_options(
-        tmp_path,
-        legacy_option,
-):
-    parser = build_parser()
-    arguments = workflow_arguments(
-        (
-            tmp_path / "instrument.yaml",
-            tmp_path / "batch.yaml",
-            tmp_path / "sample.yaml",
-        ),
-        tmp_path / "output",
-    )
-    arguments.extend([legacy_option, "1"])
-
-    with pytest.raises(SystemExit):
-        parser.parse_args(arguments)
-
-
 def test_batch_reduce_generates_excel_name_and_archives_provenance(
         tmp_path,
 ):

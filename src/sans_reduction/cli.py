@@ -10,30 +10,18 @@ import numpy as np
 
 from sans_reduction.calibration import (
     DEFAULT_BEAM_CENTER_SECTOR_COUNT,
-    DEFAULT_TRANSMISSION_MORPHOLOGY_SIZE,
-    DEFAULT_TRANSMISSION_ROI_DILATION_ITERATIONS,
-    DEFAULT_TRANSMISSION_SMOOTHING_SIGMA_PIXELS,
-    DEFAULT_TRANSMISSION_THRESHOLD_RATIO,
     SILVER_STEARATE_D_SPACING_ANGSTROM,
     calibrate_beam_center,
     calibrate_detector_distance_offset,
     calculate_transmission,
 )
 from sans_reduction.io import (
-    build_output_stem,
-    combine_scans,
-    detector_motor_position_mm,
     format_beam_center_calibration,
     format_detector_distance_offset_calibration,
     format_transmission_calculation,
-    read_ascii_scan,
-    read_batch_config,
-    read_config_mapping,
-    read_instrument_config,
-    read_mask_definition,
-    read_reduction_config,
-    read_sample_info,
-    resolve_scan_paths,
+    load_workflow_context,
+    prepare_workflow_measurement,
+    resolve_measurement_geometry,
     resolve_workflow_reduction_config,
     write_beam_center_calibration,
     write_detector_distance_offset_calibration,
@@ -42,12 +30,9 @@ from sans_reduction.io import (
     write_transmission_calculation,
 )
 from sans_reduction.logging_config import setup_logging
-from sans_reduction.models import Scan
 from sans_reduction.models.workflow import MeasurementInfo
 from sans_reduction.reduction import (
-    ReductionConfig,
     ReductionInputs,
-    compile_valid_pixel_mask,
     reduce_scan,
 )
 
@@ -62,6 +47,38 @@ _EXPECTED_COMMAND_ERRORS = (
     ValueError,
     OSError,
 )
+
+
+def _add_workflow_selection_arguments(
+        parser: argparse.ArgumentParser,
+) -> None:
+    """Add the shared three-YAML measurement-selection arguments."""
+
+    parser.add_argument(
+        "--instrument-config",
+        type=Path,
+        required=True,
+        help="Stable instrument YAML with detector geometry and mask",
+    )
+    parser.add_argument(
+        "--batch-config",
+        type=Path,
+        required=True,
+        help="Batch-wide normalization and subtraction settings",
+    )
+    parser.add_argument(
+        "--sample-info",
+        type=Path,
+        required=True,
+        help="Sample-information YAML containing calibration scan groups",
+    )
+    parser.add_argument(
+        "--measurement-index",
+        type=int,
+        required=True,
+        metavar="INDEX",
+        help="Zero-based measurement index in the sample-information YAML",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -130,33 +147,7 @@ def build_parser() -> argparse.ArgumentParser:
         "calibrate-beam-center",
         help="Fit the beam centre from one strong diffraction ring",
     )
-    center_parser.add_argument(
-        "input",
-        type=Path,
-        help="Silver-stearate ASCII scattering data file",
-    )
-    center_parser.add_argument(
-        "--empty-cell",
-        type=Path,
-        default=None,
-        help=(
-            "Empty-cell/background ASCII raw data file; requires "
-            "subtract_empty_cell: true in the calibration config"
-        ),
-    )
-    center_parser.add_argument(
-        "--mask",
-        type=Path,
-        default=None,
-        help="Versioned YAML detector-mask definition",
-    )
-    center_parser.add_argument(
-        "-c",
-        "--config",
-        type=Path,
-        required=True,
-        help="Complete reduction configuration YAML file",
-    )
+    _add_workflow_selection_arguments(center_parser)
     center_parser.add_argument(
         "--initial-center",
         type=float,
@@ -202,48 +193,7 @@ def build_parser() -> argparse.ArgumentParser:
             "silver-stearate rings"
         ),
     )
-    distance_parser.add_argument(
-        "input",
-        type=Path,
-        help="Silver-stearate ASCII scattering data file",
-    )
-    distance_parser.add_argument(
-        "--empty-cell",
-        type=Path,
-        default=None,
-        help=(
-            "Empty-cell/background ASCII raw data file; requires "
-            "subtract_empty_cell: true in the calibration config"
-        ),
-    )
-    distance_parser.add_argument(
-        "--mask",
-        type=Path,
-        default=None,
-        help="Versioned YAML detector-mask definition",
-    )
-    distance_parser.add_argument(
-        "--wavelength",
-        type=float,
-        required=True,
-        metavar="ANGSTROM",
-        help="Incident neutron wavelength in angstrom",
-    )
-    distance_parser.add_argument(
-        "--beam-center",
-        type=float,
-        nargs=2,
-        required=True,
-        metavar=("X_PIXEL", "Y_PIXEL"),
-        help="Fixed calibrated beam centre in pixel coordinates",
-    )
-    distance_parser.add_argument(
-        "-c",
-        "--config",
-        type=Path,
-        required=True,
-        help="Complete reduction configuration YAML file",
-    )
+    _add_workflow_selection_arguments(distance_parser)
     distance_parser.add_argument(
         "--d-spacing",
         type=float,
@@ -285,78 +235,17 @@ def build_parser() -> argparse.ArgumentParser:
     transmission_parser = subparsers.add_parser(
         "calculate-transmission",
         help=(
-            "Calculate sample or empty-cell transmission from direct and "
-            "transmitted beams"
+            "Calculate sample or empty-cell transmission selected from "
+            "the three-level YAML workflow"
         ),
     )
+    _add_workflow_selection_arguments(transmission_parser)
     transmission_parser.add_argument(
-        "direct",
-        type=Path,
-        help="Beamstop-removed direct-beam ASCII raw data file",
-    )
-    transmission_parser.add_argument(
-        "transmitted",
-        type=Path,
-        help=(
-            "Beamstop-removed sample or empty-cell transmitted-beam ASCII "
-            "raw data file"
-        ),
-    )
-    transmission_parser.add_argument(
-        "--mask",
-        type=Path,
-        default=None,
-        help="Optional versioned YAML detector-mask definition",
-    )
-    transmission_parser.add_argument(
-        "-c",
-        "--config",
-        type=Path,
+        "--target",
+        choices=("sample", "empty-cell"),
         required=True,
         help=(
-            "Configuration YAML supplying normalization_mode "
-            "(default within the file: monitor)"
-        ),
-    )
-    transmission_parser.add_argument(
-        "--threshold-ratio",
-        type=float,
-        default=DEFAULT_TRANSMISSION_THRESHOLD_RATIO,
-        metavar="RATIO",
-        help=(
-            "Fraction from the valid-pixel median baseline to the robust "
-            "direct-beam peak "
-            f"(default: {DEFAULT_TRANSMISSION_THRESHOLD_RATIO})"
-        ),
-    )
-    transmission_parser.add_argument(
-        "--morphology-size",
-        type=int,
-        default=DEFAULT_TRANSMISSION_MORPHOLOGY_SIZE,
-        metavar="PIXELS",
-        help=(
-            "Square closing-kernel size in pixels "
-            f"(default: {DEFAULT_TRANSMISSION_MORPHOLOGY_SIZE})"
-        ),
-    )
-    transmission_parser.add_argument(
-        "--smoothing-sigma-pixels",
-        type=float,
-        default=DEFAULT_TRANSMISSION_SMOOTHING_SIGMA_PIXELS,
-        metavar="SIGMA",
-        help=(
-            "Gaussian smoothing sigma used only for ROI detection "
-            f"(default: {DEFAULT_TRANSMISSION_SMOOTHING_SIGMA_PIXELS})"
-        ),
-    )
-    transmission_parser.add_argument(
-        "--roi-dilation-iterations",
-        type=int,
-        default=DEFAULT_TRANSMISSION_ROI_DILATION_ITERATIONS,
-        metavar="N",
-        help=(
-            "One-pixel ROI expansion iterations after component selection "
-            f"(default: {DEFAULT_TRANSMISSION_ROI_DILATION_ITERATIONS})"
+            "Transmission target: sample_direct or empty_cell_direct"
         ),
     )
     transmission_parser.add_argument(
@@ -385,25 +274,16 @@ def reduce_command(args: argparse.Namespace) -> None:
         args.sample_info,
         args.output_dir,
     )
-    instrument = read_instrument_config(args.instrument_config)
-    batch = read_batch_config(args.batch_config)
-    sample_info = read_sample_info(args.sample_info)
-    if batch.instrument_id != instrument.instrument_id:
-        raise ValueError(
-            "batch instrument_id does not match the instrument "
-            "configuration."
-        )
-    if sample_info.instrument_id != instrument.instrument_id:
-        raise ValueError(
-            "sample-information instrument_id does not match the instrument "
-            "configuration."
-        )
-
-    mask_definition = instrument.mask_definition
-    valid_pixel_mask = compile_valid_pixel_mask(
-        mask_definition,
-        detector_shape=instrument.detector_shape,
+    context = load_workflow_context(
+        args.instrument_config,
+        args.batch_config,
+        args.sample_info,
     )
+    instrument = context.instrument
+    batch = context.batch
+    sample_info = context.sample_info
+    mask_definition = instrument.mask_definition
+    valid_pixel_mask = context.valid_pixel_mask
     valid_pixel_count = int(np.count_nonzero(valid_pixel_mask))
     logger.info(
         "Instrument configuration loaded: instrument_id=%s "
@@ -418,30 +298,27 @@ def reduce_command(args: argparse.Namespace) -> None:
     prepared = []
     output_stems = set()
     conditions = sample_info.experimental_conditions
+    required_roles = ["sample_scattering"]
+    if batch.subtract_empty_cell:
+        required_roles.append("empty_cell_scattering")
+    if batch.apply_transmission:
+        required_roles.extend(("air_direct", "sample_direct"))
+        if batch.subtract_empty_cell:
+            required_roles.append("empty_cell_direct")
     for index, measurement in enumerate(sample_info.measurements):
-        paths = _resolve_measurement_paths(
-            measurement,
-            sample_info_path=args.sample_info,
+        workflow_measurement = prepare_workflow_measurement(
+            context,
+            index,
+            roles=required_roles,
+            scan_cache=scan_cache,
+            validate_all_paths=True,
         )
-        _validate_measurement_paths(paths, measurement_index=index)
-        sample_scan = _read_cached_scan_group(
-            paths["sample_scattering"],
-            scan_id=measurement.sample_name,
-            role=f"measurements[{index}].sample_scattering",
-            cache=scan_cache,
+        paths = workflow_measurement.paths
+        sample_scan = workflow_measurement.scans["sample_scattering"]
+        motor_position = (
+            workflow_measurement.detector_motor_position_mm
         )
-        motor_position = detector_motor_position_mm(
-            sample_scan,
-            role=f"measurements[{index}].sample_scattering",
-        )
-        output_stem = build_output_stem(
-            sample_name=measurement.sample_name,
-            sample_aperture_diameter_mm=(
-                conditions.sample_aperture_diameter_mm
-            ),
-            wavelength_angstrom=conditions.wavelength_angstrom,
-            detector_motor_position_mm=motor_position,
-        )
+        output_stem = workflow_measurement.output_stem
         _validate_scan_id_filename(output_stem)
         if output_stem in output_stems:
             raise ValueError(
@@ -450,43 +327,15 @@ def reduce_command(args: argparse.Namespace) -> None:
                 "measurement."
             )
         output_stems.add(output_stem)
-        sample_scan.scan_id = output_stem
-
-        empty_cell_scan = None
-        if batch.subtract_empty_cell:
-            empty_cell_scan = _read_cached_scan_group(
-                paths["empty_cell_scattering"],
-                scan_id=f"{output_stem}__empty_cell",
-                role=f"measurements[{index}].empty_cell_scattering",
-                cache=scan_cache,
-            )
-            empty_cell_position = detector_motor_position_mm(
-                empty_cell_scan,
-                role=f"measurements[{index}].empty_cell_scattering",
-            )
-            if empty_cell_position != motor_position:
-                raise ValueError(
-                    f"measurements[{index}] sample and empty-cell detector "
-                    "motor positions must match: "
-                    f"sample={motor_position} mm, "
-                    f"empty_cell={empty_cell_position} mm."
-                )
+        empty_cell_scan = workflow_measurement.scans.get(
+            "empty_cell_scattering"
+        )
 
         sample_transmission_result = None
         empty_cell_transmission_result = None
         if batch.apply_transmission:
-            air_direct_scan = _read_cached_scan_group(
-                paths["air_direct"],
-                scan_id=f"{output_stem}__air_direct",
-                role=f"measurements[{index}].air_direct",
-                cache=scan_cache,
-            )
-            sample_direct_scan = _read_cached_scan_group(
-                paths["sample_direct"],
-                scan_id=f"{output_stem}__sample_direct",
-                role=f"measurements[{index}].sample_direct",
-                cache=scan_cache,
-            )
+            air_direct_scan = workflow_measurement.scans["air_direct"]
+            sample_direct_scan = workflow_measurement.scans["sample_direct"]
             sample_transmission_result = calculate_transmission(
                 air_direct_scan,
                 sample_direct_scan,
@@ -502,12 +351,9 @@ def reduce_command(args: argparse.Namespace) -> None:
                 ),
             )
             if batch.subtract_empty_cell:
-                empty_cell_direct_scan = _read_cached_scan_group(
-                    paths["empty_cell_direct"],
-                    scan_id=f"{output_stem}__empty_cell_direct",
-                    role=f"measurements[{index}].empty_cell_direct",
-                    cache=scan_cache,
-                )
+                empty_cell_direct_scan = workflow_measurement.scans[
+                    "empty_cell_direct"
+                ]
                 empty_cell_transmission_result = calculate_transmission(
                     air_direct_scan,
                     empty_cell_direct_scan,
@@ -658,48 +504,48 @@ def calibrate_beam_center_command(args: argparse.Namespace) -> None:
     """Calibrate a beam centre without changing distance configuration."""
 
     logger.info(
-        "Beam-centre calibration started: input=%s config=%s",
-        args.input,
-        args.config,
+        "Beam-centre calibration started: instrument=%s batch=%s "
+        "sample_info=%s measurement_index=%d",
+        args.instrument_config,
+        args.batch_config,
+        args.sample_info,
+        args.measurement_index,
     )
-    scan = read_ascii_scan(args.input)
-    config_values = read_config_mapping(args.config)
-    missing_pixel_fields = [
-        name
-        for name in ("pixel_size_x_mm", "pixel_size_y_mm")
-        if name not in config_values
-    ]
-    if missing_pixel_fields:
-        names = ", ".join(missing_pixel_fields)
-        raise ValueError(
-            f"Configuration is missing: {names}."
-        )
-    (
-        empty_cell_scan,
-        valid_pixel_mask,
-        normalization_mode,
-    ) = _load_calibration_corrections(
-        args,
-        scan=scan,
-        config_values=config_values,
+    context = load_workflow_context(
+        args.instrument_config,
+        args.batch_config,
+        args.sample_info,
     )
+    roles = ["sample_scattering"]
+    if context.batch.subtract_empty_cell:
+        roles.append("empty_cell_scattering")
+    measurement = prepare_workflow_measurement(
+        context,
+        args.measurement_index,
+        roles=roles,
+    )
+    scan = measurement.scans["sample_scattering"]
+    empty_cell_scan = measurement.scans.get("empty_cell_scattering")
+    instrument = context.instrument
 
     result = calibrate_beam_center(
         scan,
-        pixel_size_x_mm=config_values["pixel_size_x_mm"],
-        pixel_size_y_mm=config_values["pixel_size_y_mm"],
+        pixel_size_x_mm=instrument.pixel_size_x_mm,
+        pixel_size_y_mm=instrument.pixel_size_y_mm,
         empty_cell_scattering=empty_cell_scan,
-        normalization_mode=normalization_mode,
-        valid_pixel_mask=valid_pixel_mask,
+        normalization_mode=context.batch.normalization_mode,
+        valid_pixel_mask=context.valid_pixel_mask,
         initial_center=args.initial_center,
         sector_count=args.sectors,
         ring_radius_range_mm=args.ring_radius_range_mm,
     )
     logger.info(
         "Beam-centre calibration completed: scan_id=%s "
+        "detector_motor_position_mm=%d "
         "center=(%.6f, %.6f) ring_radius_mm=%.6f "
         "fit_rmse_mm=%.6f sectors=%d/%d converged=%s",
         result.source_scan_id,
+        measurement.detector_motor_position_mm,
         result.beam_center_x_pixel,
         result.beam_center_y_pixel,
         result.ring_radius_mm,
@@ -731,55 +577,58 @@ def calibrate_detector_distance_command(
     """Calibrate the detector-distance motor offset at a fixed centre."""
 
     logger.info(
-        "Detector-distance offset calibration started: input=%s "
-        "wavelength_angstrom=%.6g beam_center=(%.6g, %.6g) "
-        "config=%s",
-        args.input,
-        args.wavelength,
-        args.beam_center[0],
-        args.beam_center[1],
-        args.config,
+        "Detector-distance offset calibration started: instrument=%s "
+        "batch=%s sample_info=%s measurement_index=%d",
+        args.instrument_config,
+        args.batch_config,
+        args.sample_info,
+        args.measurement_index,
     )
-    scan = read_ascii_scan(args.input)
-    config_values = read_config_mapping(args.config)
-    missing_pixel_fields = [
-        name
-        for name in ("pixel_size_x_mm", "pixel_size_y_mm")
-        if name not in config_values
-    ]
-    if missing_pixel_fields:
-        names = ", ".join(missing_pixel_fields)
-        raise ValueError(
-            f"Configuration is missing: {names}."
-        )
-    (
-        empty_cell_scan,
-        valid_pixel_mask,
-        normalization_mode,
-    ) = _load_calibration_corrections(
-        args,
-        scan=scan,
-        config_values=config_values,
+    context = load_workflow_context(
+        args.instrument_config,
+        args.batch_config,
+        args.sample_info,
     )
+    roles = ["sample_scattering"]
+    if context.batch.subtract_empty_cell:
+        roles.append("empty_cell_scattering")
+    measurement = prepare_workflow_measurement(
+        context,
+        args.measurement_index,
+        roles=roles,
+    )
+    scan = measurement.scans["sample_scattering"]
+    empty_cell_scan = measurement.scans.get("empty_cell_scattering")
+    geometry = resolve_measurement_geometry(context.instrument, scan)
+    beam_center = geometry.beam_center_pixel
+    if beam_center is None:
+        raise RuntimeError("Distance calibration requires a beam centre.")
+    conditions = measurement.experimental_conditions
+    instrument = context.instrument
 
     result = calibrate_detector_distance_offset(
         scan,
-        beam_center=args.beam_center,
-        wavelength_angstrom=args.wavelength,
-        pixel_size_x_mm=config_values["pixel_size_x_mm"],
-        pixel_size_y_mm=config_values["pixel_size_y_mm"],
+        beam_center=beam_center,
+        wavelength_angstrom=conditions.wavelength_angstrom,
+        pixel_size_x_mm=instrument.pixel_size_x_mm,
+        pixel_size_y_mm=instrument.pixel_size_y_mm,
         empty_cell_scattering=empty_cell_scan,
-        normalization_mode=normalization_mode,
-        valid_pixel_mask=valid_pixel_mask,
+        normalization_mode=context.batch.normalization_mode,
+        valid_pixel_mask=context.valid_pixel_mask,
         reference_d_spacing_angstrom=args.d_spacing,
         ring_order=args.ring_order,
         ring_radius_range_mm=args.ring_radius_range_mm,
     )
     logger.info(
         "Detector-distance offset calibration completed: "
-        "scan_id=%s offset_mm=%.6f standard_error_mm=%.6f "
-        "ring_radius_mm=%.6f",
+        "scan_id=%s detector_motor_position_mm=%d "
+        "beam_center=(%.6f, %.6f) wavelength_angstrom=%.6g "
+        "offset_mm=%.6f standard_error_mm=%.6f ring_radius_mm=%.6f",
         result.source_scan_id,
+        geometry.detector_motor_position_mm,
+        beam_center[0],
+        beam_center[1],
+        conditions.wavelength_angstrom,
         result.detector_distance_offset_mm,
         result.offset_standard_error_mm,
         result.ring_radius_mm,
@@ -806,42 +655,46 @@ def calculate_transmission_command(args: argparse.Namespace) -> None:
     """Calculate a background-free direct-beam transmission ratio."""
 
     logger.info(
-        "Transmission calculation started: direct=%s transmitted=%s "
-        "config=%s",
-        args.direct,
-        args.transmitted,
-        args.config,
+        "Transmission calculation started: instrument=%s batch=%s "
+        "sample_info=%s measurement_index=%d target=%s",
+        args.instrument_config,
+        args.batch_config,
+        args.sample_info,
+        args.measurement_index,
+        args.target,
     )
-    direct_scan = read_ascii_scan(args.direct)
-    transmitted_scan = read_ascii_scan(args.transmitted)
-    config_values = read_config_mapping(args.config)
-    normalization_mode = config_values.get(
-        "normalization_mode",
-        "monitor",
+    context = load_workflow_context(
+        args.instrument_config,
+        args.batch_config,
+        args.sample_info,
     )
-    mask_definition = (
-        None
-        if args.mask is None
-        else read_mask_definition(args.mask)
+    transmitted_role = (
+        "sample_direct"
+        if args.target == "sample"
+        else "empty_cell_direct"
     )
-    valid_pixel_mask = (
-        None
-        if mask_definition is None
-        else compile_valid_pixel_mask(
-            mask_definition,
-            detector_shape=direct_scan.detector_shape,
-        )
+    measurement = prepare_workflow_measurement(
+        context,
+        args.measurement_index,
+        roles=("air_direct", transmitted_role),
     )
+    direct_scan = measurement.scans["air_direct"]
+    transmitted_scan = measurement.scans[transmitted_role]
+    batch = context.batch
 
     result = calculate_transmission(
         direct_scan,
         transmitted_scan,
-        normalization_mode=normalization_mode,
-        valid_pixel_mask=valid_pixel_mask,
-        threshold_ratio=args.threshold_ratio,
-        morphology_size=args.morphology_size,
-        smoothing_sigma_pixels=args.smoothing_sigma_pixels,
-        roi_dilation_iterations=args.roi_dilation_iterations,
+        normalization_mode=batch.normalization_mode,
+        valid_pixel_mask=context.valid_pixel_mask,
+        threshold_ratio=batch.transmission_threshold_ratio,
+        morphology_size=batch.transmission_morphology_size,
+        smoothing_sigma_pixels=(
+            batch.transmission_smoothing_sigma_pixels
+        ),
+        roi_dilation_iterations=(
+            batch.transmission_roi_dilation_iterations
+        ),
     )
     logger.info(
         "Transmission calculation completed: direct=%s transmitted=%s "
@@ -869,76 +722,6 @@ def calculate_transmission_command(args: argparse.Namespace) -> None:
             "Transmission calculation report written: output=%s",
             args.output,
         )
-
-
-def _load_calibration_corrections(
-        args: argparse.Namespace,
-        *,
-        scan: Scan,
-        config_values: dict,
-) -> tuple[Optional[Scan], Optional[np.ndarray], str]:
-    """Load and validate shared background/mask calibration inputs."""
-
-    subtract_empty_cell = config_values.get(
-        "subtract_empty_cell",
-        False,
-    )
-    if not isinstance(subtract_empty_cell, bool):
-        raise TypeError(
-            "subtract_empty_cell in the configuration must be a boolean."
-        )
-    if subtract_empty_cell and args.empty_cell is None:
-        raise ValueError(
-            "--empty-cell is required when subtract_empty_cell is enabled."
-        )
-    if not subtract_empty_cell and args.empty_cell is not None:
-        raise ValueError(
-            "--empty-cell was provided but subtract_empty_cell is disabled."
-        )
-
-    empty_cell_scan = (
-        None
-        if args.empty_cell is None
-        else read_ascii_scan(args.empty_cell)
-    )
-    if empty_cell_scan is not None:
-        logger.info(
-            "Calibration background loaded: id=%s detector_shape=%s "
-            "count_time_s=%s monitor_counts=%s",
-            empty_cell_scan.scan_id,
-            empty_cell_scan.detector_shape,
-            empty_cell_scan.count_time,
-            empty_cell_scan.monitor_counts,
-        )
-
-    mask_definition = (
-        None
-        if args.mask is None
-        else read_mask_definition(args.mask)
-    )
-    valid_pixel_mask = (
-        None
-        if mask_definition is None
-        else compile_valid_pixel_mask(
-            mask_definition,
-            detector_shape=scan.detector_shape,
-        )
-    )
-    if valid_pixel_mask is not None:
-        valid_pixel_count = int(np.count_nonzero(valid_pixel_mask))
-        logger.info(
-            "Calibration mask loaded: detector_shape=%s valid_pixels=%d "
-            "masked_pixels=%d",
-            valid_pixel_mask.shape,
-            valid_pixel_count,
-            valid_pixel_mask.size - valid_pixel_count,
-        )
-
-    normalization_mode = config_values.get(
-        "normalization_mode",
-        "monitor",
-    )
-    return empty_cell_scan, valid_pixel_mask, normalization_mode
 
 
 def _resolve_output_paths(
@@ -987,67 +770,6 @@ def _preflight_outputs(
                 f"Output file already exists: {path}. "
                 "Use --overwrite to replace both outputs."
             )
-
-
-def _resolve_measurement_paths(
-        measurement: MeasurementInfo,
-        *,
-        sample_info_path: Path,
-) -> dict[str, tuple[Path, ...]]:
-    """Resolve every measurement file group relative to sample-info YAML."""
-
-    return {
-        field_name: resolve_scan_paths(
-            getattr(measurement, field_name),
-            sample_info_path=sample_info_path,
-        )
-        for field_name in (
-            "sample_scattering",
-            "empty_cell_scattering",
-            "sample_direct",
-            "empty_cell_direct",
-            "air_direct",
-        )
-    }
-
-
-def _read_cached_scan_group(
-        paths: tuple[Path, ...],
-        *,
-        scan_id: str,
-        role: str,
-        cache: dict,
-) -> Scan:
-    """Read source scans once and combine each requested role independently."""
-
-    scans = []
-    for path in paths:
-        cache_key = path.resolve()
-        if cache_key not in cache:
-            cache[cache_key] = read_ascii_scan(path)
-        scans.append(cache[cache_key])
-    return combine_scans(scans, scan_id=scan_id, role=role)
-
-
-def _validate_measurement_paths(
-        paths: dict[str, tuple[Path, ...]],
-        *,
-        measurement_index: int,
-) -> None:
-    """Require every file declared by one sample-information row."""
-
-    for role, role_paths in paths.items():
-        for path in role_paths:
-            if not path.exists():
-                raise FileNotFoundError(
-                    f"measurements[{measurement_index}].{role} file not "
-                    f"found: {path}"
-                )
-            if not path.is_file():
-                raise ValueError(
-                    f"measurements[{measurement_index}].{role} path is not "
-                    f"a file: {path}"
-                )
 
 
 def _build_batch_cli_metadata(

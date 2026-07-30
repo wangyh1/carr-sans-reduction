@@ -3,15 +3,8 @@
 import numpy as np
 import pytest
 
-from sans_reduction.io import read_reduction_config
-from sans_reduction.models import IqCurve, Scan
-from sans_reduction.reduction import (
-    calculate_q_map,
-    create_q_bin_edges,
-    normalize_detector_data,
-    radial_average,
-    resolve_q_range,
-)
+from sans_reduction.models import IqCurve
+from sans_reduction.reduction import radial_average
 
 
 def make_inputs():
@@ -353,75 +346,3 @@ def test_invalid_relative_scale_uncertainty_is_rejected(
 def test_metadata_must_be_mapping():
     with pytest.raises(TypeError, match="metadata"):
         make_curve(metadata=[])
-
-
-def test_simplified_scan_to_iq_workflow_uses_temporary_geometry(tmp_path):
-    scan = Scan(
-        scan_id="uniform_sample",
-        motor_positions=(500, 0),
-        count_time=3_600,
-        monitor_counts=1_000_000,
-        detector_data=np.full((4, 4), 10, dtype=np.int64),
-    )
-    config_path = tmp_path / "config.yaml"
-    config_path.write_text(
-        "\n".join([
-            "pixel_size_x_mm: 5.0",
-            "pixel_size_y_mm: 5.0",
-            "detector_distance_offset_mm: 689.0",
-            "q_binning: linear",
-            "q_bin_count: 2",
-            "normalization_mode: none",
-        ]),
-        encoding="utf-8",
-    )
-
-    config = read_reduction_config(
-        config_path,
-        scan=scan,
-        wavelength_angstrom=5.0,
-    )
-    assert config.detector_distance_mm == 1189.0
-    assert config.beam_center_x_pixel == 1.5
-    assert config.beam_center_y_pixel == 1.5
-
-    raw_intensity = scan.detector_data.astype(np.float64)
-    normalized = normalize_detector_data(
-        raw_intensity,
-        raw_intensity,
-        normalization_mode=config.normalization_mode,
-        monitor_counts=scan.monitor_counts,
-        count_time_seconds=scan.count_time,
-    )
-    q_map = calculate_q_map(scan.detector_shape, config)
-    q_range = resolve_q_range(q_map, config)
-    q_bin_edges = create_q_bin_edges(q_range, config)
-    curve = radial_average(
-        normalized.intensity,
-        normalized.variance,
-        q_map,
-        q_bin_edges,
-        source_scan_id=scan.scan_id,
-        intensity_unit=normalized.intensity_unit,
-        relative_scale_uncertainty=(
-            normalized.relative_scale_uncertainty
-        ),
-        metadata={
-            "geometry": {
-                "beam_center_source": "detector_geometric_center",
-                "detector_distance_offset_mm": 689.0,
-                "detector_distance_offset_source": "selected_configuration",
-            },
-        },
-    )
-
-    assert len(curve) == 2
-    np.testing.assert_allclose(curve.intensity, [10.0, 10.0])
-    assert curve.intensity_unit == "counts"
-    assert curve.metadata["radial_average"]["mask_applied"] is False
-    assert curve.metadata["radial_average"]["absolute_scaled"] is False
-    assert curve.metadata["geometry"] == {
-        "beam_center_source": "detector_geometric_center",
-        "detector_distance_offset_mm": 689.0,
-        "detector_distance_offset_source": "selected_configuration",
-    }

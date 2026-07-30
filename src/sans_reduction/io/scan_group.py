@@ -3,6 +3,7 @@
 from collections.abc import Sequence
 from datetime import datetime
 import json
+from numbers import Integral
 from pathlib import Path
 from typing import Optional, Union
 
@@ -152,9 +153,18 @@ def detector_motor_position_mm(scan: Scan, *, role: str) -> int:
         raise ValueError(
             f"{role} data header is missing 'motor positions'."
         )
-    if len(positions) != 2:
+    if not isinstance(positions, tuple) or len(positions) != 2:
         raise ValueError(
             f"{role} data header must contain exactly two motor positions."
+        )
+    if any(
+        isinstance(position, bool)
+        or not isinstance(position, Integral)
+        for position in positions
+    ):
+        raise ValueError(
+            f"{role} data header motor positions must be integer "
+            "millimetres."
         )
     return int(positions[0])
 

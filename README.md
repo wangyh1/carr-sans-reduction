@@ -99,8 +99,8 @@ output/snapshots/GlassyCarbon_8mm_6A_0.5m.h5
 无意义的末尾零，因此 `500 mm → 0.5m`、`2000 mm → 2m`。重名结果会
 直接报错，不会自动加序号或覆盖。
 
-`reduce` 不接受 `--wavelength`、`--beam-center`、`--mask`、
-`--empty-cell` 或旧的 `--config`。可选 CLI 参数只有：
+`reduce` 的物理输入全部来自三级 YAML。除三份配置路径外，可选 CLI 参数
+只有：
 
 - `-o, --output-dir DIR`：修改输出根目录；
 - `--overwrite`：允许替换该批次所有同名 `.dat` 与 `.h5`；
@@ -186,20 +186,23 @@ subtract_empty_cell: true
 
 批次配置启用 `apply_transmission: true` 时，规约自动用 `air_direct` 作为
 入射直射束，分别与 `sample_direct` 和 `empty_cell_direct` 计算透射率。
-`calculate-transmission` 子命令仍可用于独立诊断：
+`calculate-transmission` 子命令使用同一组三级 YAML 生成独立诊断报告：
 
 ```powershell
 sans-reduce calculate-transmission `
-  data/trans_direct.txt `
-  data/trans_sample.txt `
-  --config config/DefaultConfig.yaml `
-  --mask config/mask.yaml `
+  --instrument-config config/instrument.yaml `
+  --batch-config config/batch.yaml `
+  --sample-info config/GlassyCarbon2605.yaml `
+  --measurement-index 0 `
+  --target sample `
   --output output/sample_transmission.yaml
 ```
 
-束斑 ROI 只从直射束构造，并原样用于两次测量。程序使用配置中的
-`normalization_mode` 分别归一化两幅探测器矩阵，不进行暗计数、空 Cell、
-挡束或局部环带背景扣除。monitor 模式下：
+`--target sample` 使用所选测量的 `air_direct` 和 `sample_direct`；
+`--target empty-cell` 使用 `air_direct` 和 `empty_cell_direct`。程序从
+仪器配置读取内嵌 mask，从批次配置读取归一化模式和 `transmission` 下的
+ROI 参数。束斑 ROI 只从空气直射束构造，并原样用于两次测量，不进行暗计数、
+空 Cell、挡束或局部环带背景扣除。monitor 模式下：
 
 ```text
 T = (transmitted_roi_counts / transmitted_monitor)
@@ -209,59 +212,47 @@ T = (transmitted_roi_counts / transmitted_monitor)
 ROI 检测先用 `3×3` 中值滤波抑制孤立热像素，再做默认
 `sigma=0.5 pixel` 的轻微高斯平滑。阈值位于有效像素中位基线与稳健束斑
 峰值之间，默认比例为 `0.3`；随后使用 `2×2` 闭运算、填孔，并只保留
-包含平滑束斑峰值的八连通区域。可用 `--threshold-ratio`、
-`--morphology-size`、`--smoothing-sigma-pixels` 和
-`--roi-dilation-iterations` 调整。默认不膨胀 ROI；如有充分依据可显式
-增加膨胀次数。`--mask` 中的无效像素不会参与 ROI 识别或积分。
-
-滤波和平滑只用于确定 ROI，报告中的原始及归一化积分始终来自未经滤波、
-未经背景扣除的探测器计数。报告还保存 ROI 全部像素坐标、分割参数、
-透射率及泊松统计不确定度。省略 `--output` 时报告输出到 stdout；已有
-报告默认受保护。
-
-报告中的 `transmission.value` 可审核后写入配置的 `sample_transmission`
-或 `empty_cell_transmission`。归约中启用样品透射率矫正：
+包含平滑束斑峰值的八连通区域。参数统一写在批次配置中：
 
 ```yaml
-apply_transmission: true
-sample_transmission: 0.82
+transmission:
+  threshold_ratio: 0.3
+  morphology_size: 2
+  smoothing_sigma_pixels: 0.5
+  roi_dilation_iterations: 0
 ```
 
-如果还启用空 Cell 扣除，必须同时配置空 Cell 透射率：
-
-```yaml
-apply_transmission: true
-sample_transmission: 0.82
-subtract_empty_cell: true
-empty_cell_transmission: 0.96
-```
+默认不膨胀 ROI；仪器 mask 中的无效像素不会参与 ROI 识别或积分。滤波和
+平滑只用于确定 ROI，报告中的原始及归一化积分始终来自未经滤波、未经背景
+扣除的探测器计数。报告还保存 ROI 全部像素坐标、分割参数、透射率及泊松
+统计不确定度。省略 `--output` 时报告输出到 stdout；已有报告默认受保护。
 
 归约先分别归一化样品和空 Cell，并对每个扫描应用相对立体角因子
 `C_relative`，再执行 `I_corrected = I_normalized·C_relative/T` 和
 `V_corrected = V_normalized·C_relative²/T²`，最后才做空 Cell 相减。
-当前配置只保存透射率标量，因此归约将该值视为精确量，不额外传播透射率
-测量不确定度；monitor 分母的相关尺度误差仍会在径向平均中分别传播。
+当前规约只把本次计算的透射率值传入矫正步骤，不额外传播透射率测量
+不确定度；monitor 分母的相关尺度误差仍会在径向平均中分别传播。
 
-束流中心标定不需要波长或样探距，但必须显式指定提供像素尺寸的配置：
+束流中心标定算法不使用波长、样探距或已有束芯。CLI 使用与批量规约相同的
+三级 YAML，并用从零开始的 `--measurement-index` 选择样品信息中的一项：
 
 ```powershell
 sans-reduce calibrate-beam-center `
-  data/Silver_8mm_500_4500rpm_18.5h.txt `
-  --config config/DefaultConfig.yaml `
-  --empty-cell data/empty_cell.txt `
-  --mask config/mask.yaml `
+  --instrument-config config/instrument.yaml `
+  --batch-config config/batch.yaml `
+  --sample-info config/SilverStearate2605.yaml `
+  --measurement-index 0 `
   --output output/beam_center.yaml
 ```
 
-程序使用所选配置中的像素尺寸和归一化模式。启用
-`subtract_empty_cell: true` 时，必须通过 `--empty-cell` 提供背景扫描；
-标定扫描和空 Cell 会分别归一化后逐像素相减。`--mask` 指定的无效像素
-不会参与寻峰、径向统计或圆拟合。随后程序以探测器几何中心为初值，将
-强环分为 36 个方位扇区并进行稳健圆拟合。省略 `--output` 时，YAML
+程序从所选测量的 `sample_scattering` 读取标定扫描，从仪器配置读取像素
+尺寸和内嵌 mask，从批次配置读取归一化模式。启用
+`subtract_empty_cell: true` 时，还会读取同一测量的
+`empty_cell_scattering`，将两者分别归一化后逐像素相减。无效像素不会
+参与寻峰、径向统计或圆拟合。随后程序以指定初值或探测器几何中心为初值，
+将强环分为 36 个方位扇区并进行稳健圆拟合。省略 `--output` 时，YAML
 报告输出到 stdout。可选参数：
 
-- `--empty-cell FILE`：提供空 Cell/背景扫描，必须与配置开关一致；
-- `--mask FILE`：提供版本化 YAML mask；
 - `--initial-center X Y`：指定拟合初值；
 - `--ring-radius-range-mm MIN MAX`：限制强环物理半径搜索范围；
 - `--sectors N`：修改方位扇区数；
@@ -271,36 +262,34 @@ sans-reduce calibrate-beam-center `
 偏移量。审核报告中的 `beam_center.x_pixel` 和 `beam_center.y_pixel`
 应写入仪器配置中对应电机位置的 `position_calibrations`。
 
-样探距偏移标定每次只接收一个硬脂酸银扫描，并需要显式提供该探测器电机
-位置下已标定的束心和入射波长：
+样探距偏移标定同样从样品信息中选择一个硬脂酸银测量：
 
 ```powershell
 sans-reduce calibrate-detector-distance `
-  data/Silver_8mm_500_4500rpm_18.5h.txt `
-  --config config/DefaultConfig.yaml `
-  --empty-cell data/empty_cell.txt `
-  --mask config/mask.yaml `
-  --wavelength 5.0 `
-  --beam-center 59.90 65.64 `
+  --instrument-config config/instrument.yaml `
+  --batch-config config/batch.yaml `
+  --sample-info config/SilverStearate2605.yaml `
+  --measurement-index 0 `
   --output output/detector_distance.yaml
 ```
 
-程序默认使用硬脂酸银 `48.68 Å` 的一阶衍射环，并使用所选配置中的像素尺寸。
-程序拟合物理环半径、推导实际样探距，再减去文件头中的第一个电机位置。
-不同探测器位置的束流中心可能不同，因此不跨位置合并输入或共享束心。
-背景扣除、归一化和 mask 的输入语义与束流中心标定相同。
+程序从样品信息的 `experimental_conditions.wavelength_angstrom` 读取波长，
+从样品散射头读取 `detector_motor_position_mm`，并在仪器配置的
+`position_calibrations` 中精确查找该位置的束芯；缺少匹配束芯时直接失败，
+无需外部束芯报告。程序默认使用硬脂酸银 `48.68 Å` 的一阶衍射环，拟合
+物理环半径、推导实际样探距，再减去头文件中的第一个电机位置。背景扣除、
+归一化和 mask 的输入语义与束流中心标定相同。
 可选参数：
 
-- `--empty-cell FILE`：提供空 Cell/背景扫描，必须与配置开关一致；
-- `--mask FILE`：提供版本化 YAML mask；
 - `--d-spacing ANGSTROM`：覆盖参考晶面间距；
 - `--ring-order N`：选择衍射环级次；
 - `--ring-radius-range-mm MIN MAX`：限制参考环搜索范围；
 - `--overwrite`：允许替换已有标定报告。
 
-报告中的 `calibration.detector_distance_offset_mm` 对应所选配置顶层同名
-字段。命令只生成管理员审核用报告，不会自动改写配置 YAML；审核后应由
-管理员显式更新配置。两种标定报告的 `format_version` 均为 `2`；
+报告中的 `calibration.detector_distance_offset_mm` 对应仪器配置中的
+`detector.detector_distance_offset_mm`。命令只生成管理员审核用报告，
+不会自动改写配置 YAML；审核后应由管理员显式更新配置。两种标定报告的
+`format_version` 均为 `2`；
 `processing` 节记录归一化比例、空 Cell 数据源及有效/屏蔽像素数。
 
 ## 用户曲线 `.dat`
@@ -391,19 +380,27 @@ V_per_mm = V / sample_thickness_mm²
 
 ```python
 from sans_reduction.io import (
-    read_batch_config,
-    read_instrument_config,
-    read_sample_info,
+    load_workflow_context,
+    prepare_workflow_measurement,
+    resolve_measurement_geometry,
 )
 
-instrument = read_instrument_config("config/instrument.yaml")
-batch = read_batch_config("config/batch.yaml")
-sample_info = read_sample_info("config/GlassyCarbon2605.yaml")
+context = load_workflow_context(
+    "config/instrument.yaml",
+    "config/batch.yaml",
+    "config/GlassyCarbon2605.yaml",
+)
+measurement = prepare_workflow_measurement(context, 0)
+geometry = resolve_measurement_geometry(
+    context.instrument,
+    measurement.scans["sample_scattering"],
+)
 ```
 
-完整批次编排由 CLI 完成；底层仍可组合 `resolve_scan_paths`、
-`combine_scans`、`resolve_workflow_reduction_config` 和 `reduce_scan` 构建
-定制工作流。
+`load_workflow_context`、`prepare_workflow_measurement` 和
+`resolve_measurement_geometry` 同时供常规批量规约和标定 CLI 使用。
+完整批次编排由 CLI 完成；底层还可组合
+`resolve_workflow_reduction_config` 和 `reduce_scan` 构建定制工作流。
 
 透射率计算 API 直接接收两个 `Scan`，不接收背景扫描：
 

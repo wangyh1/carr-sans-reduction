@@ -1,0 +1,33 @@
+schema_version: 1
+instrument_id: carr-sans-30m
+
+experimental_conditions:
+  sample_aperture_diameter_mm: 8
+  wavelength_angstrom: 5.87
+
+measurements:
+  - sample_name: GlassyCarbon
+    sample_thickness_mm: 1.07
+    sample_scattering:
+      - ../data/Glassy_Carbon_8mm_0_4500rpm_2h.txt
+    empty_cell_scattering:
+      - ../data/Air_8mm_0_4500rpm_2h.txt
+    sample_direct:
+      - ../data/trans_Glassy_Carbon_8mm_2000_4500rpm.txt
+    empty_cell_direct:
+      - ../data/trans_Air_8mm_2000_4500rpm.txt
+    air_direct:
+      - ../data/trans_Air_8mm_2000_4500rpm.txt
+
+  - sample_name: GlassyCarbon
+    sample_thickness_mm: 1.07
+    sample_scattering:
+      - ../data/Glassy_Carbon_8mm_500_4500rpm_2h.txt
+    empty_cell_scattering:
+      - ../data/Air_8mm_500_4500rpm_2h.txt
+    sample_direct:
+      - ../data/trans_Glassy_Carbon_8mm_2000_4500rpm.txt
+    empty_cell_direct:
+      - ../data/trans_Air_8mm_2000_4500rpm.txt
+    air_direct:
+      - ../data/trans_Air_8mm_2000_4500rpm.txt

@@ -48,12 +48,11 @@ src/sans_reduction/
 ├── io/
 │   ├── ascii_reader.py
 │   ├── calibration_writer.py
-│   ├── config_reader.py
 │   ├── iq_writer.py
-│   ├── mask_reader.py
 │   ├── output_naming.py
 │   ├── scan_group.py
 │   ├── workflow_config_reader.py
+│   ├── workflow_loader.py
 │   └── snapshot_writer.py
 └── reduction/
     ├── config.py
@@ -249,11 +248,11 @@ q-map 使用波长、样品到探测器距离、像素尺寸和束流中心计�
 
 ### 4.6 Mask 定义
 
-`read_mask_definition()` 严格读取版本化 YAML，生成不可变
-`MaskDefinition`；`compile_valid_pixel_mask()` 根据样品探测器尺寸生成
+仪器配置读取器把 `detector.mask.regions` 解析为不可变
+`MaskDefinition`；`compile_valid_pixel_mask()` 根据仪器探测器尺寸生成
 `True = 有效` 的二维矩阵。当前支持包含端点的 `rectangle` 和指定宽度的
 `edge`，所有启用区域取并集。解析器拒绝重复键、未知字段、重复区域名、
-越界坐标、无效边缘宽度和探测器尺寸不匹配，不兼容旧式布尔矩阵文件。
+越界坐标、无效边缘宽度和探测器尺寸不匹配。
 
 ### 4.7 Beamstop 阴影自动 mask
 
@@ -468,20 +467,21 @@ YAML 格式
 基线、稳健峰值及形态学参数。CLI：
 
 ```powershell
-sans-reduce calculate-transmission direct.txt transmitted.txt `
-  --config config.yaml `
-  --mask mask.yaml `
-  --threshold-ratio 0.3 `
-  --morphology-size 2 `
-  --smoothing-sigma-pixels 0.5 `
-  --roi-dilation-iterations 0 `
+sans-reduce calculate-transmission `
+  --instrument-config config/instrument.yaml `
+  --batch-config config/batch.yaml `
+  --sample-info config/GlassyCarbon2605.yaml `
+  --measurement-index 0 `
+  --target sample `
   -o transmission.yaml
 ```
 
-配置文件在该命令中只提供 `normalization_mode`。生成报告不会自动改写
-配置；审核后的 `transmission.value` 可作为 `sample_transmission` 或
-`empty_cell_transmission`。将 `apply_transmission` 设为 `true` 后，
-归约会读取这些标量，并按第 4.3 节的规则在空 Cell 扣除之前矫正二维数据。
+CLI 通过三级 YAML 选择数据。`sample` 目标读取 `air_direct` 和
+`sample_direct`，`empty-cell` 目标读取 `air_direct` 和
+`empty_cell_direct`；归一化、ROI 参数和内嵌 mask 分别来自批次与仪器
+配置。生成报告不会自动改写配置。批量规约启用 `apply_transmission` 后会
+对同一测量自动执行这两种计算，并按第 4.3 节的规则在空 Cell 扣除前矫正
+二维数据。
 
 ## 10. 束流中心标定
 
@@ -489,7 +489,8 @@ sans-reduce calculate-transmission direct.txt transmitted.txt `
 是独立于归约和样探距偏移量标定的高频流程。它只接收探测器数据、像素尺寸
 及可选拟合初值，不接收波长、硬脂酸银晶面间距、电机位置或样探距。它也
 可接收 `empty_cell_scattering`、`normalization_mode` 和
-`valid_pixel_mask`；不提供背景和 mask 时保持原有单扫描 API 行为。
+`valid_pixel_mask`；底层单扫描 API 保持不变，CLI 负责从三级 YAML
+准备这些参数。
 
 算法使用单个强衍射环：
 
@@ -506,16 +507,24 @@ sans-reduce calculate-transmission direct.txt transmitted.txt `
 扇区覆盖率、峰信噪比和收敛状态。格式版本 2 的 YAML 报告还在
 `processing` 中保存归一化比例、背景数据源及 mask 像素计数。CLI：
 
+三级 YAML 的读取和准备由 `load_workflow_context()`、
+`prepare_workflow_measurement()` 与 `resolve_measurement_geometry()` 完成；
+前两个函数也由常规批量规约直接复用。束芯标定只调用前两个函数，不要求
+当前位置已有束芯标定。
+
 ```powershell
-sans-reduce calibrate-beam-center silver.txt `
-  --config config.yaml `
-  --empty-cell empty_cell.txt `
-  --mask mask.yaml `
+sans-reduce calibrate-beam-center `
+  --instrument-config config/instrument.yaml `
+  --batch-config config/batch.yaml `
+  --sample-info config/SilverStearate2605.yaml `
+  --measurement-index 0 `
   -o beam_center.yaml
 ```
 
-CLI 使用配置中的 `normalization_mode`；`subtract_empty_cell: true` 与
-`--empty-cell` 必须同时存在，开关关闭时提供背景文件也会被拒绝。
+命令完全由四个工作流选择参数定位数据。CLI 从仪器配置读取像素尺寸和
+mask，从批次配置读取
+`normalization_mode` 和 `subtract_empty_cell`；启用扣除时，从所选测量的
+`empty_cell_scattering` 读取背景。未参与标定的直射束文件不会被读取。
 YAML Writer 使用临时文件和原子替换，默认保护已有报告。输出中不包含
 `detector_distance_mm` 或 `detector_distance_offset_mm`，从数据契约上避免
 高频束流中心标定意外改变低频机械标定参数。
@@ -523,8 +532,10 @@ YAML Writer 使用临时文件和原子替换，默认保护已有报告。输�
 ## 11. 样探距偏移标定
 
 [`calibrate_detector_distance_offset()`](../src/sans_reduction/calibration/detector_distance.py)
-是单扫描、固定束心的低频机械标定流程。它要求调用方显式提供当前探测器
-电机位置对应的束心和波长，并从 `Scan.motor_positions[0]` 读取电机位置。
+是单扫描、固定束心的低频机械标定流程。底层 API 要求调用方提供当前
+探测器电机位置对应的束心和波长；三级 YAML CLI 从
+`Scan.motor_positions[0]` 读取电机位置，从仪器配置精确查找束心，并从
+样品信息读取波长。
 束心在此过程中不参与拟合，避免距离与中心参数相互补偿。不同探测器位置
 可能具有不同束心，因此 API 和 CLI 都不接受多扫描输入。
 
@@ -549,37 +560,40 @@ Cell 扣除。波长、晶面间距、像素尺寸和电机位置的系统误差
 默认参考是硬脂酸银 `d = 48.68 Å` 的一阶环。CLI：
 
 ```powershell
-sans-reduce calibrate-detector-distance silver_500.txt `
-  --config config.yaml `
-  --empty-cell empty_cell.txt `
-  --mask mask.yaml `
-  --wavelength 5.0 `
-  --beam-center 59.90 65.64 `
+sans-reduce calibrate-detector-distance `
+  --instrument-config config/instrument.yaml `
+  --batch-config config/batch.yaml `
+  --sample-info config/SilverStearate2605.yaml `
+  --measurement-index 0 `
   -o detector_distance.yaml
 ```
 
+距离标定直接使用仪器配置中与当前头文件电机位置匹配的束芯，以及样品信息
+中的波长；缺少匹配束芯时命令失败。
 输出 `DetectorDistanceOffsetCalibrationResult` 报告保存数据源、固定束心、
 参考参数、环拟合质量、样探距、偏移、不确定度和处理 provenance。Writer
 默认保护已有文件，CLI 不直接修改所选配置；审核后将
-`calibration.detector_distance_offset_mm` 显式写入实际配置 YAML 顶层同名字段。
+`calibration.detector_distance_offset_mm` 显式写入实际仪器配置的
+`detector.detector_distance_offset_mm`。
 
-## 11. 测试
+## 12. 测试
 
 ```powershell
 python -m pytest -q
 ```
 
-测试覆盖：统一配置与 mask 读取、数据模型、归一化、q-map、q 范围、径向平均、
+测试覆盖：三级配置与内嵌 mask 读取、数据模型、归一化、q-map、q 范围、径向平均、
 pipeline、带背景扣除和 mask 的单环束流中心拟合、固定束心样探距偏移拟合、
 YAML/HDF5 Writer、CLI 路径命名、覆盖保护和日志。
 
 关键文件：
 
 - `test/test_pipeline.py`：完整结果及未实现步骤保护；
-- `test/test_mask_reader.py`：mask 文本格式、矩阵语义和输入校验；
+- `test/test_workflow_config.py`：三级 YAML、内嵌 mask 和几何解析；
 - `test/test_iq_writer.py`：三行表头、三列数据和覆盖规则；
 - `test/test_snapshot_writer.py`：HDF5 结构、原文/哈希和全中间量；
 - `test/test_beam_center_calibration.py`：合成环和实际 Silver 数据标定；
 - `test/test_detector_distance_calibration.py`：单扫描合成环、实际 Silver 数据和偏移报告；
 - `test/test_calibration_writer.py`：标定 YAML 格式和覆盖保护；
-- `test/test_cli.py`：规约、束流中心/样探距标定、输出和日志。
+- `test/test_batch_cli.py`：批量规约、自动命名、溯源和输出保护；
+- `test/test_cli.py`：束流中心、样探距和透射率诊断命令。

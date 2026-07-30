@@ -3,7 +3,7 @@ instrument_id: carr-sans-30m
 
 detector:
   shape: [128, 128]
-  pixel_size_mm: [5.0, 5.0]
+  pixel_size_mm: [5.1, 5.1]
   detector_distance_offset_mm: 688.0
 
   mask:

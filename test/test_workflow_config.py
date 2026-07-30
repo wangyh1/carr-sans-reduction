@@ -116,6 +116,55 @@ def test_reads_three_levels_and_embeds_unversioned_mask(tmp_path):
 
 
 @pytest.mark.parametrize(
+    ("original", "replacement", "error_text"),
+    [
+        (
+            "    regions:\n",
+            "    version: 1\n    regions:\n",
+            "Unknown field",
+        ),
+        (
+            "        type: rectangle\n",
+            "        type: circle\n",
+            "type must be one of",
+        ),
+        (
+            "        x_range: [0, 0]\n",
+            "        x_range: [4, 4]\n",
+            "must lie within",
+        ),
+    ],
+)
+def test_instrument_rejects_invalid_embedded_mask(
+        tmp_path,
+        original,
+        replacement,
+        error_text,
+):
+    path = write_instrument(tmp_path / "instrument.yaml")
+    text = path.read_text(encoding="utf-8")
+    path.write_text(
+        text.replace(original, replacement),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match=error_text):
+        read_instrument_config(path)
+
+
+def test_instrument_rejects_duplicate_yaml_keys(tmp_path):
+    path = write_instrument(tmp_path / "instrument.yaml")
+    path.write_text(
+        path.read_text(encoding="utf-8")
+        + "instrument_id: carr-sans-30m\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="duplicate key"):
+        read_instrument_config(path)
+
+
+@pytest.mark.parametrize(
     "forbidden_field",
     [
         "wavelength_angstrom: 6",
