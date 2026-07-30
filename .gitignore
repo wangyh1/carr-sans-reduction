@@ -16,3 +16,7 @@ output/
 
 # Experimental data
 data/
+
+# Experiment-specific sample information
+config/GlassyCarbon2605.yaml
+config/SilverBehenate2605.yaml

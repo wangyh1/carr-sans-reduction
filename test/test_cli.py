@@ -60,7 +60,7 @@ def make_distance_scan(tmp_path):
     expected_offset_mm = 1000.0
     motor_position_mm = 300
     scattering_angle = 2.0 * math.asin(
-        wavelength_angstrom / (2.0 * 48.68)
+        wavelength_angstrom / (2.0 * 58.38)
     )
     y_pixel, x_pixel = np.indices(detector_shape)
     radius_map_mm = np.hypot(

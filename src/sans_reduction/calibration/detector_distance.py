@@ -16,7 +16,7 @@ from sans_reduction.models import Scan
 from .preprocessing import prepare_calibration_data
 
 
-SILVER_STEARATE_D_SPACING_ANGSTROM = 48.68
+SILVER_BEHENATE_D_SPACING_ANGSTROM = 58.38
 _CALIBRATION_METHOD = "fixed_center_single_ring_distance_fit"
 
 
@@ -264,7 +264,7 @@ class DetectorDistanceOffsetCalibrationResult:
                 "pixel_size_y_mm": self.pixel_size_y_mm,
             },
             "reference": {
-                "material": "silver_stearate",
+                "material": "silver_behenate",
                 "d_spacing_angstrom": (
                     self.reference_d_spacing_angstrom
                 ),
@@ -325,7 +325,7 @@ def calibrate_detector_distance_offset(
         normalization_mode: str = "none",
         valid_pixel_mask: Optional[np.ndarray] = None,
         reference_d_spacing_angstrom: Real = (
-            SILVER_STEARATE_D_SPACING_ANGSTROM
+            SILVER_BEHENATE_D_SPACING_ANGSTROM
         ),
         ring_order: int = 1,
         ring_radius_range_mm: Optional[Sequence] = None,
@@ -870,7 +870,7 @@ def _as_non_negative_integer(name: str, value: int) -> int:
 
 
 __all__ = [
-    "SILVER_STEARATE_D_SPACING_ANGSTROM",
+    "SILVER_BEHENATE_D_SPACING_ANGSTROM",
     "DetectorDistanceOffsetCalibrationResult",
     "calibrate_detector_distance_offset",
 ]

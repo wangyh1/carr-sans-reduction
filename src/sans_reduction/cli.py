@@ -10,7 +10,7 @@ import numpy as np
 
 from sans_reduction.calibration import (
     DEFAULT_BEAM_CENTER_SECTOR_COUNT,
-    SILVER_STEARATE_D_SPACING_ANGSTROM,
+    SILVER_BEHENATE_D_SPACING_ANGSTROM,
     calibrate_beam_center,
     calibrate_detector_distance_offset,
     calculate_transmission,
@@ -190,18 +190,18 @@ def build_parser() -> argparse.ArgumentParser:
         "calibrate-detector-distance",
         help=(
             "Fit the sample-to-detector distance motor offset from "
-            "silver-stearate rings"
+            "silver-behenate rings"
         ),
     )
     _add_workflow_selection_arguments(distance_parser)
     distance_parser.add_argument(
         "--d-spacing",
         type=float,
-        default=SILVER_STEARATE_D_SPACING_ANGSTROM,
+        default=SILVER_BEHENATE_D_SPACING_ANGSTROM,
         metavar="ANGSTROM",
         help=(
             "Reference d-spacing in angstrom "
-            f"(default: {SILVER_STEARATE_D_SPACING_ANGSTROM})"
+            f"(default: {SILVER_BEHENATE_D_SPACING_ANGSTROM})"
         ),
     )
     distance_parser.add_argument(

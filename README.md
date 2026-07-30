@@ -73,18 +73,16 @@ HDF5 开发快照由 `h5py` 写出，已列入项目依赖。
 
 ```powershell
 sans-reduce reduce `
-  --instrument-config config/instrument.yaml `
+  --instrument-config config/carr-sans-30m.yaml `
   --batch-config config/batch.yaml `
-  --sample-info config/sample_info.example.yaml
+  --sample-info config/sample_info_example.yaml
 ```
 
 该命令处理样品信息文件中的全部 `measurements`。默认结果例如：
 
 ```text
-output/GlassyCarbon_8mm_6A_0m.dat
-output/GlassyCarbon_8mm_6A_0.5m.dat
-output/snapshots/GlassyCarbon_8mm_6A_0m.h5
-output/snapshots/GlassyCarbon_8mm_6A_0.5m.h5
+output/ExampleSample_8mm_6A_0m.dat
+output/snapshots/ExampleSample_8mm_6A_0m.h5
 ```
 
 输出 stem 自动按以下规则生成：
@@ -109,9 +107,9 @@ output/snapshots/GlassyCarbon_8mm_6A_0.5m.h5
 
 ```powershell
 sans-reduce -v --log-file logs/reduce.log reduce `
-  --instrument-config config/instrument.yaml `
+  --instrument-config config/carr-sans-30m.yaml `
   --batch-config config/batch.yaml `
-  --sample-info config/sample_info.example.yaml `
+  --sample-info config/sample_info_example.yaml `
   --output-dir output `
   --overwrite
 ```
@@ -190,9 +188,9 @@ subtract_empty_cell: true
 
 ```powershell
 sans-reduce calculate-transmission `
-  --instrument-config config/instrument.yaml `
+  --instrument-config config/carr-sans-30m.yaml `
   --batch-config config/batch.yaml `
-  --sample-info config/GlassyCarbon2605.yaml `
+  --sample-info config/sample_info_example.yaml `
   --measurement-index 0 `
   --target sample `
   --output output/sample_transmission.yaml
@@ -238,9 +236,9 @@ transmission:
 
 ```powershell
 sans-reduce calibrate-beam-center `
-  --instrument-config config/instrument.yaml `
+  --instrument-config config/carr-sans-30m.yaml `
   --batch-config config/batch.yaml `
-  --sample-info config/SilverStearate2605.yaml `
+  --sample-info config/sample_info_example.yaml `
   --measurement-index 0 `
   --output output/beam_center.yaml
 ```
@@ -262,13 +260,13 @@ sans-reduce calibrate-beam-center `
 偏移量。审核报告中的 `beam_center.x_pixel` 和 `beam_center.y_pixel`
 应写入仪器配置中对应电机位置的 `position_calibrations`。
 
-样探距偏移标定同样从样品信息中选择一个硬脂酸银测量：
+样探距偏移标定同样从样品信息中选择一个山嵛酸银测量：
 
 ```powershell
 sans-reduce calibrate-detector-distance `
-  --instrument-config config/instrument.yaml `
+  --instrument-config config/carr-sans-30m.yaml `
   --batch-config config/batch.yaml `
-  --sample-info config/SilverStearate2605.yaml `
+  --sample-info config/sample_info_example.yaml `
   --measurement-index 0 `
   --output output/detector_distance.yaml
 ```
@@ -276,7 +274,7 @@ sans-reduce calibrate-detector-distance `
 程序从样品信息的 `experimental_conditions.wavelength_angstrom` 读取波长，
 从样品散射头读取 `detector_motor_position_mm`，并在仪器配置的
 `position_calibrations` 中精确查找该位置的束芯；缺少匹配束芯时直接失败，
-无需外部束芯报告。程序默认使用硬脂酸银 `48.68 Å` 的一阶衍射环，拟合
+无需外部束芯报告。程序默认使用山嵛酸银 `58.38 Å` 的一阶衍射环，拟合
 物理环半径、推导实际样探距，再减去头文件中的第一个电机位置。背景扣除、
 归一化和 mask 的输入语义与束流中心标定相同。
 可选参数：
@@ -333,13 +331,13 @@ Q                   I(Q)                Sigma I(Q)
 
 规约使用三份职责独立的 YAML：
 
-1. [`config/instrument.yaml`](config/instrument.yaml)：跨批次稳定的仪器
+1. [`config/carr-sans-30m.yaml`](config/carr-sans-30m.yaml)：跨批次稳定的仪器
    ID、像素尺寸、探测器尺寸、样探距偏移、内嵌 mask，以及各探测器电机
    位置对应的束芯标定；
 2. [`config/batch.yaml`](config/batch.yaml)：本批次共用的归一化模式、
    q 分 bin、校正开关和透射率 ROI 参数；这里禁止波长、探测器电机位置
    和束芯字段；
-3. [`config/sample_info.example.yaml`](config/GlassyCarbon2605.yaml)：
+3. [`config/sample_info_example.yaml`](config/sample_info_example.yaml)：
    波长、样品光阑直径，以及每个测量的样品名、厚度和五组数据文件。
 
 三份文件的 `instrument_id` 必须全部为 `carr-sans-30m`。样品厚度在配置、
@@ -354,7 +352,7 @@ detector_distance_mm
 ```
 
 其中 `scan.motor_positions[0]` 来自样品散射数据头。开发示例配置中的
-偏移量当前为 `688 mm`。可使用
+偏移量当前为 `988.4 mm`。可使用
 `calibrate-detector-distance` 生成审核用偏移标定报告，再由管理员将审核值
 写入实际使用的仪器配置。束流中心按该电机位置在
 `position_calibrations` 中精确查找；缺少对应标定时规约失败，不会退回
@@ -386,9 +384,9 @@ from sans_reduction.io import (
 )
 
 context = load_workflow_context(
-    "config/instrument.yaml",
+    "config/carr-sans-30m.yaml",
     "config/batch.yaml",
-    "config/GlassyCarbon2605.yaml",
+    "config/sample_info_example.yaml",
 )
 measurement = prepare_workflow_measurement(context, 0)
 geometry = resolve_measurement_geometry(

@@ -6,7 +6,7 @@ from .beam_center import (
     calibrate_beam_center,
 )
 from .detector_distance import (
-    SILVER_STEARATE_D_SPACING_ANGSTROM,
+    SILVER_BEHENATE_D_SPACING_ANGSTROM,
     DetectorDistanceOffsetCalibrationResult,
     calibrate_detector_distance_offset,
 )
@@ -26,7 +26,7 @@ __all__ = [
     "DEFAULT_TRANSMISSION_ROI_DILATION_ITERATIONS",
     "DEFAULT_TRANSMISSION_SMOOTHING_SIGMA_PIXELS",
     "DEFAULT_TRANSMISSION_THRESHOLD_RATIO",
-    "SILVER_STEARATE_D_SPACING_ANGSTROM",
+    "SILVER_BEHENATE_D_SPACING_ANGSTROM",
     "BeamCenterCalibrationResult",
     "DetectorDistanceOffsetCalibrationResult",
     "TransmissionResult",

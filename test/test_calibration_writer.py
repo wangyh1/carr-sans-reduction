@@ -50,17 +50,17 @@ def make_distance_result():
         pixel_size_x_mm=5.0,
         pixel_size_y_mm=5.0,
         wavelength_angstrom=5.0,
-        reference_d_spacing_angstrom=48.68,
+        reference_d_spacing_angstrom=58.38,
         ring_order=1,
-        scattering_angle_degree=5.887,
+        scattering_angle_degree=4.909,
         detector_motor_position_mm=500.0,
         ring_radius_mm=147.4,
         ring_radius_standard_error_mm=0.07,
         ring_fwhm_mm=26.8,
         peak_signal_to_noise=16.6,
         profile_fit_rmse=3.6,
-        sample_detector_distance_mm=1429.3,
-        detector_distance_offset_mm=929.3,
+        sample_detector_distance_mm=1716.3,
+        detector_distance_offset_mm=1216.3,
         offset_standard_error_mm=0.68,
     )
 
@@ -109,8 +109,10 @@ def test_format_detector_distance_offset_calibration_returns_safe_yaml():
         report["format"]
         == "carr-sans-detector-distance-offset-calibration"
     )
-    assert report["calibration"]["detector_distance_offset_mm"] == 929.3
+    assert report["calibration"]["detector_distance_offset_mm"] == 1216.3
     assert report["source"]["scan_id"] == "silver_500"
+    assert report["reference"]["material"] == "silver_behenate"
+    assert report["reference"]["d_spacing_angstrom"] == 58.38
     assert report["ring_fit"]["radius_mm"] == 147.4
 
 

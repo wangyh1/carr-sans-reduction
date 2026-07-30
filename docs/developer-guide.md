@@ -70,7 +70,7 @@ src/sans_reduction/
     └── pipeline.py
 ```
 
-批量规约显式接收 `instrument.yaml`、`batch.yaml` 和 sample-info YAML。
+批量规约显式接收仪器 YAML、批次 YAML 和 sample-info YAML。
 三者 ID 必须为 `carr-sans-30m`。标定子命令暂时仍显式接收其专用配置。
 
 IO 模块负责文件格式，reduction 模块负责科学计算，models 只保存基础数据。pipeline 是编排入口，不承担命令行解析或路径命名。
@@ -382,7 +382,7 @@ Python 库调用可省略原始扫描、空 Cell、配置和 mask 的源文件�
 
 ```powershell
 sans-reduce reduce `
-  --instrument-config instrument.yaml `
+  --instrument-config carr-sans-30m.yaml `
   --batch-config batch.yaml `
   --sample-info sample_info.yaml `
   --output-dir output
@@ -468,9 +468,9 @@ YAML 格式
 
 ```powershell
 sans-reduce calculate-transmission `
-  --instrument-config config/instrument.yaml `
+  --instrument-config config/carr-sans-30m.yaml `
   --batch-config config/batch.yaml `
-  --sample-info config/GlassyCarbon2605.yaml `
+  --sample-info config/sample_info_example.yaml `
   --measurement-index 0 `
   --target sample `
   -o transmission.yaml
@@ -487,7 +487,7 @@ CLI 通过三级 YAML 选择数据。`sample` 目标读取 `air_direct` 和
 
 [`calibrate_beam_center()`](../src/sans_reduction/calibration/beam_center.py)
 是独立于归约和样探距偏移量标定的高频流程。它只接收探测器数据、像素尺寸
-及可选拟合初值，不接收波长、硬脂酸银晶面间距、电机位置或样探距。它也
+及可选拟合初值，不接收波长、山嵛酸银晶面间距、电机位置或样探距。它也
 可接收 `empty_cell_scattering`、`normalization_mode` 和
 `valid_pixel_mask`；底层单扫描 API 保持不变，CLI 负责从三级 YAML
 准备这些参数。
@@ -514,9 +514,9 @@ CLI 通过三级 YAML 选择数据。`sample` 目标读取 `air_direct` 和
 
 ```powershell
 sans-reduce calibrate-beam-center `
-  --instrument-config config/instrument.yaml `
+  --instrument-config config/carr-sans-30m.yaml `
   --batch-config config/batch.yaml `
-  --sample-info config/SilverStearate2605.yaml `
+  --sample-info config/sample_info_example.yaml `
   --measurement-index 0 `
   -o beam_center.yaml
 ```
@@ -557,13 +557,13 @@ mask 过滤，再按固定束心构造物理半径图。随后对径向强度曲
 Cell 扣除。波长、晶面间距、像素尺寸和电机位置的系统误差不包含在当前
 不确定度中。
 
-默认参考是硬脂酸银 `d = 48.68 Å` 的一阶环。CLI：
+默认参考是山嵛酸银 `d = 58.38 Å` 的一阶环。CLI：
 
 ```powershell
 sans-reduce calibrate-detector-distance `
-  --instrument-config config/instrument.yaml `
+  --instrument-config config/carr-sans-30m.yaml `
   --batch-config config/batch.yaml `
-  --sample-info config/SilverStearate2605.yaml `
+  --sample-info config/sample_info_example.yaml `
   --measurement-index 0 `
   -o detector_distance.yaml
 ```

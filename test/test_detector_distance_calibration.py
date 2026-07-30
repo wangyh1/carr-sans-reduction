@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from sans_reduction.calibration import (
+    SILVER_BEHENATE_D_SPACING_ANGSTROM,
     DetectorDistanceOffsetCalibrationResult,
     calibrate_detector_distance_offset,
 )
@@ -21,7 +22,7 @@ def make_distance_ring_scan(
         detector_shape=(128, 128),
         pixel_size=(5.0, 5.0),
         wavelength_angstrom=5.0,
-        d_spacing_angstrom=48.68,
+        d_spacing_angstrom=SILVER_BEHENATE_D_SPACING_ANGSTROM,
         seed=20,
 ):
     scattering_angle = 2.0 * math.asin(
@@ -212,7 +213,7 @@ def test_calibrate_repository_silver_scan_with_fixed_center():
 
     assert result.ring_radius_mm == pytest.approx(147.39, abs=0.2)
     assert result.detector_distance_offset_mm == pytest.approx(
-        929.31,
+        1216.19,
         abs=2.0,
     )
     assert result.peak_signal_to_noise > 10
@@ -252,15 +253,19 @@ def test_uniform_detector_has_no_distance_calibration_ring():
         ({"beam_center": (-1, 20)}, "inside the detector"),
         (
             {
-                "wavelength_angstrom": 100.0,
-                "reference_d_spacing_angstrom": 48.68,
+                "wavelength_angstrom": 120.0,
+                "reference_d_spacing_angstrom": (
+                    SILVER_BEHENATE_D_SPACING_ANGSTROM
+                ),
             },
             "real Bragg scattering angle",
         ),
         (
             {
-                "wavelength_angstrom": 80.0,
-                "reference_d_spacing_angstrom": 48.68,
+                "wavelength_angstrom": 100.0,
+                "reference_d_spacing_angstrom": (
+                    SILVER_BEHENATE_D_SPACING_ANGSTROM
+                ),
             },
             "forward-detector scattering angle",
         ),

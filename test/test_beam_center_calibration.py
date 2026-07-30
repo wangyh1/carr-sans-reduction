@@ -37,7 +37,7 @@ def make_ring_scan(
     detector_data[radius < 45.0] = 2.0
     detector_data[:, width - 8] += 120.0
     return Scan(
-        scan_id="synthetic_silver_stearate",
+        scan_id="synthetic_silver_behenate",
         source_file="synthetic.txt",
         detector_data=detector_data,
     )

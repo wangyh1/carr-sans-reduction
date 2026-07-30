@@ -286,11 +286,11 @@ def test_repository_workflow_examples_are_valid():
     repository = Path(__file__).resolve().parents[1]
 
     instrument = read_instrument_config(
-        repository / "config" / "instrument.yaml"
+        repository / "config" / "carr-sans-30m.yaml"
     )
     batch = read_batch_config(repository / "config" / "batch.yaml")
     sample_info = read_sample_info(
-        repository / "config" / "GlassyCarbon2605.yaml"
+        repository / "config" / "sample_info_example.yaml"
     )
 
     assert instrument.instrument_id == batch.instrument_id

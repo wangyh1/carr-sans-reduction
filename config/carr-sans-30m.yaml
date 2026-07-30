@@ -1,10 +1,11 @@
+# CARR 30 m SANS instrument configuration.
 schema_version: 1
 instrument_id: carr-sans-30m
 
 detector:
   shape: [128, 128]
   pixel_size_mm: [5.1, 5.1]
-  detector_distance_offset_mm: 688.0
+  detector_distance_offset_mm: 988.4
 
   mask:
     regions:
