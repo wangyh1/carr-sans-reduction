@@ -128,8 +128,8 @@ def test_reduce_scan_returns_complete_result_and_curve():
     assert curve.source_scan_id == "sample_001"
     assert result.solid_angle_correction is not None
     assert result.empty_cell_solid_angle_correction is None
-    assert curve.intensity_unit == "counts_per_sr"
-    factor = result.solid_angle_correction.inverse_solid_angle_per_sr
+    assert curve.intensity_unit == "counts"
+    factor = result.solid_angle_correction.relative_correction_factor
     np.testing.assert_allclose(curve.intensity, bin_mean(result, 10.0 * factor))
     np.testing.assert_allclose(
         curve.uncertainty,
@@ -164,15 +164,13 @@ def test_pipeline_applies_configured_normalization(
         config=make_config(normalization_mode=mode)
     )
 
-    factor = result.solid_angle_correction.inverse_solid_angle_per_sr
+    factor = result.solid_angle_correction.relative_correction_factor
     np.testing.assert_allclose(
         result.iq_curve.intensity,
         bin_mean(result, expected_intensity * factor),
     )
     assert result.normalization.intensity_unit == expected_input_unit
-    assert result.iq_curve.intensity_unit == (
-        f"{expected_input_unit}_per_sr"
-    )
+    assert result.iq_curve.intensity_unit == expected_input_unit
     assert result.provenance["normalization"]["mode"] == mode
 
 
@@ -188,7 +186,7 @@ def test_pipeline_applies_sample_transmission_and_propagates_variance():
     assert result.transmission_correction.transmission == 0.5
     assert result.transmission_correction.correction_factor == 2.0
     assert result.empty_cell_transmission_correction is None
-    factor = result.solid_angle_correction.inverse_solid_angle_per_sr
+    factor = result.solid_angle_correction.relative_correction_factor
     np.testing.assert_allclose(result.reduced_intensity, 20.0 * factor)
     np.testing.assert_allclose(result.reduced_variance, 40.0 * factor ** 2)
     np.testing.assert_allclose(
@@ -222,7 +220,7 @@ def test_monitor_uncertainty_combines_pixel_and_shared_scale_terms():
     curve = result.iq_curve
 
     scale_factor = 1_000_000 / scan.monitor_counts
-    factor = result.solid_angle_correction.inverse_solid_angle_per_sr
+    factor = result.solid_angle_correction.relative_correction_factor
     corrected_intensity = 10.0 * scale_factor * factor
     corrected_variance = 10.0 * scale_factor ** 2 * factor ** 2
     expected_statistical_variance = bin_mean_variance(
@@ -256,6 +254,9 @@ def test_pipeline_records_resolved_provenance_and_config_snapshot():
     assert "apply_solid_angle" not in provenance["reduction_config"]
     assert provenance["solid_angle_correction"]["status"] == (
         "always_applied"
+    )
+    assert provenance["solid_angle_correction"]["mode"] == (
+        "relative_to_beam_axis"
     )
     assert provenance["solid_angle_correction"]["solid_angle_unit"] == "sr"
     assert result.iq_curve.metadata["radial_average"][
@@ -347,7 +348,7 @@ def test_pipeline_auto_masks_beamstop_after_empty_cell_subtraction():
         (
             100.0
             * result.solid_angle_correction
-            .inverse_solid_angle_per_sr[distance > 5.5]
+            .relative_correction_factor[distance > 5.5]
         ),
     )
     np.testing.assert_array_equal(
@@ -463,7 +464,7 @@ def test_pipeline_subtracts_empty_cell_and_adds_poisson_variances():
     assert result.empty_cell_scan.scan_id == "empty"
     assert result.empty_cell_normalization is not None
     assert result.empty_cell_solid_angle_correction is not None
-    factor = result.solid_angle_correction.inverse_solid_angle_per_sr
+    factor = result.solid_angle_correction.relative_correction_factor
     np.testing.assert_allclose(result.reduced_intensity, 7.0 * factor)
     np.testing.assert_allclose(result.reduced_variance, 13.0 * factor ** 2)
     np.testing.assert_allclose(
@@ -495,14 +496,14 @@ def test_pipeline_normalizes_final_intensity_by_thickness_in_mm():
         ),
     )
 
-    factor = result.solid_angle_correction.inverse_solid_angle_per_sr
+    factor = result.solid_angle_correction.relative_correction_factor
     np.testing.assert_allclose(result.reduced_intensity, 5.0 * factor)
     np.testing.assert_allclose(
         result.reduced_variance,
         2.5 * factor ** 2,
     )
     assert result.thickness_correction.sample_thickness_mm == 2.0
-    assert result.iq_curve.intensity_unit == "counts_per_sr_per_mm"
+    assert result.iq_curve.intensity_unit == "counts_per_mm"
     assert result.provenance["thickness_correction"]["status"] == "applied"
 
 
@@ -524,7 +525,7 @@ def test_pipeline_corrects_each_scan_before_empty_cell_subtraction():
 
     assert result.transmission_correction is not None
     assert result.empty_cell_transmission_correction is not None
-    factor = result.solid_angle_correction.inverse_solid_angle_per_sr
+    factor = result.solid_angle_correction.relative_correction_factor
     np.testing.assert_allclose(
         result.transmission_correction.intensity,
         20.0 * factor,
@@ -577,7 +578,7 @@ def test_empty_cell_monitor_uncertainties_are_propagated_independently():
     )
     curve = result.iq_curve
 
-    factor = result.solid_angle_correction.inverse_solid_angle_per_sr
+    factor = result.solid_angle_correction.relative_correction_factor
     sample_component = 10.0 * 2.0 * factor
     empty_component = 4.0 * 4.0 * factor
     expected_intensity = bin_mean(
@@ -633,7 +634,7 @@ def test_transmission_corrected_monitor_uncertainties_use_scaled_components():
     )
     curve = result.iq_curve
 
-    factor = result.solid_angle_correction.inverse_solid_angle_per_sr
+    factor = result.solid_angle_correction.relative_correction_factor
     sample_component = 40.0 * factor
     empty_component = 20.0 * factor
     expected_intensity = bin_mean(
@@ -678,7 +679,7 @@ def test_empty_cell_scans_use_their_own_count_times():
         ),
     )
 
-    factor = result.solid_angle_correction.inverse_solid_angle_per_sr
+    factor = result.solid_angle_correction.relative_correction_factor
     np.testing.assert_allclose(result.reduced_intensity, 8.0 * factor)
     np.testing.assert_allclose(result.reduced_variance, 88.0 * factor ** 2)
     np.testing.assert_allclose(

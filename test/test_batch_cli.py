@@ -171,13 +171,13 @@ def test_batch_reduce_generates_excel_name_and_archives_provenance(
     assert user_output.is_file()
     assert snapshot.is_file()
     assert user_output.read_text(encoding="utf-8").splitlines()[2] == (
-        "1/angstrom\tcounts_per_sr_per_mm\tcounts_per_sr_per_mm"
+        "1/angstrom\tcounts_per_mm\tcounts_per_mm"
     )
     with h5py.File(snapshot, "r") as archive:
         assert archive.attrs["sample_scan_id"] == stem
-        assert archive.attrs["format_version"] == 9
+        assert archive.attrs["format_version"] == 10
         assert archive["result"].attrs["intensity_unit"] == (
-            "counts_per_sr_per_mm"
+            "counts_per_mm"
         )
         mask = read_json_dataset(
             archive,

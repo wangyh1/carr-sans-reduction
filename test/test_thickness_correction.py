@@ -14,13 +14,13 @@ def test_thickness_correction_scales_intensity_and_variance_per_mm():
         intensity,
         variance,
         sample_thickness_mm=2.0,
-        intensity_unit="counts_per_sr",
+        intensity_unit="counts_per_million_monitor",
     )
 
     np.testing.assert_allclose(result.intensity, [[1.0, 2.0]])
     np.testing.assert_allclose(result.variance, [[2.0, 4.0]])
     assert result.correction_factor_per_mm == pytest.approx(0.5)
-    assert result.intensity_unit == "counts_per_sr_per_mm"
+    assert result.intensity_unit == "counts_per_million_monitor_per_mm"
     assert not result.intensity.flags.writeable
     assert not result.variance.flags.writeable
 
@@ -35,5 +35,5 @@ def test_thickness_correction_rejects_invalid_mm_values(thickness):
             np.ones((2, 2)),
             np.ones((2, 2)),
             sample_thickness_mm=thickness,
-            intensity_unit="counts_per_sr",
+            intensity_unit="counts_per_million_monitor",
         )

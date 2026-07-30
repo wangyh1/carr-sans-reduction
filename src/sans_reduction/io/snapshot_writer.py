@@ -26,7 +26,7 @@ from sans_reduction.reduction import (
 
 logger = logging.getLogger(__name__)
 
-REDUCTION_SNAPSHOT_FORMAT_VERSION = 9
+REDUCTION_SNAPSHOT_FORMAT_VERSION = 10
 _UTF8 = h5py.string_dtype(encoding="utf-8")
 
 
@@ -239,10 +239,12 @@ def _write_snapshot(
     intermediate["solid_angle_sr"].attrs["unit"] = "sr"
     _write_array(
         intermediate,
-        "inverse_solid_angle_per_sr",
-        result.solid_angle_correction.inverse_solid_angle_per_sr,
+        "relative_solid_angle_correction_factor",
+        result.solid_angle_correction.relative_correction_factor,
     )
-    intermediate["inverse_solid_angle_per_sr"].attrs["unit"] = "1/sr"
+    intermediate[
+        "relative_solid_angle_correction_factor"
+    ].attrs["unit"] = "1"
     _write_array(
         intermediate,
         "solid_angle_corrected_intensity",
@@ -264,14 +266,26 @@ def _write_snapshot(
         "solid_angle_correction_json",
         {
             "status": "always_applied",
+            "mode": "relative_to_beam_axis",
             "operation": (
-                "detector_intensity_divided_by_pixel_solid_angle"
+                "detector_intensity_multiplied_by_reference_to_"
+                "pixel_solid_angle_ratio"
             ),
             "geometry_model": "flat_rectangular_detector",
             "pixel_approximation": "pixel_center_differential_area",
-            "formula": "A*L/(L^2+x^2+y^2)^(3/2)",
+            "solid_angle_formula": (
+                "A*L/(L^2+x^2+y^2)^(3/2)"
+            ),
+            "reference_solid_angle_formula": "A/L^2",
+            "relative_correction_formula": (
+                "Omega_reference/Omega_pixel="
+                "(L^2+x^2+y^2)^(3/2)/L^3"
+            ),
             "solid_angle_unit": "sr",
-            "inverse_solid_angle_unit": "1/sr",
+            "reference_solid_angle_sr": (
+                result.solid_angle_correction.reference_solid_angle_sr
+            ),
+            "relative_correction_factor_unit": "1",
             "input_intensity_unit": (
                 result.solid_angle_correction.input_intensity_unit
             ),
@@ -279,7 +293,8 @@ def _write_snapshot(
                 result.solid_angle_correction.intensity_unit
             ),
             "variance_model": (
-                "input_variance_divided_by_solid_angle_squared"
+                "input_variance_multiplied_by_relative_"
+                "correction_factor_squared"
             ),
         },
     )

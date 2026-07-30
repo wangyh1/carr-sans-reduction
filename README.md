@@ -2,16 +2,16 @@
 
 将 CARR 堆 SANS 谱仪产生的 ASCII 原始探测器数据规约为一维 `I(q)` 曲线，并同时保存可追溯的开发快照。
 
-当前版本已经走通强制立体角修正、有效像素 mask、透射率矫正、空 Cell
+当前版本已经走通强制相对立体角修正、有效像素 mask、透射率矫正、空 Cell
 扣除和 beamstop 阴影自动 mask，但尚无绝对强度标定。结果适合开发验证，
 尚不能直接作为正式实验结论或发表数据。
 
 ## 当前流程
 
 ```text
-样品散射 ASCII ─→ 原始计数及泊松方差 ─→ 独立归一化 ─→ I/Ω ─→ 可选 I/T ─┐
-                                                                           ├→ 可选空 Cell 扣除
-空 Cell ASCII ───→ 原始计数及泊松方差 ─→ 独立归一化 ─→ I/Ω ─→ 可选 I/T ─┘
+样品散射 ASCII ─→ 原始计数及泊松方差 ─→ 独立归一化 ─→ I·Ω₀/Ω ─→ 可选 I/T ─┐
+                                                                              ├→ 可选空 Cell 扣除
+空 Cell ASCII ───→ 原始计数及泊松方差 ─→ 独立归一化 ─→ I·Ω₀/Ω ─→ 可选 I/T ─┘
   → 可选按样品厚度（mm）归一化
   → 仪器、批次、样品信息三级 YAML 配置解析
   → 可选 beamstop 阴影自动检测并与配置 mask 合并
@@ -31,7 +31,7 @@
 - 基于探测器几何的 q-map；
 - 自动 q 覆盖范围及手动 q 边界；
 - 按百万 monitor 计数、按一小时或不归一化；
-- 平面矩形像素立体角计算，以及强制转换为每球面度强度和方差传播；
+- 平面矩形像素立体角计算、束轴参考的相对立体角修正和方差传播；
 - 样品与空 Cell 独立透射率矫正及方差传播；
 - 独立归一化后的空 Cell/背景扣除及方差传播；
 - 扣除后按样品厚度（mm）归一化及方差传播；
@@ -236,17 +236,17 @@ subtract_empty_cell: true
 empty_cell_transmission: 0.96
 ```
 
-归约先分别归一化样品和空 Cell，再对每个扫描执行
-`I_corrected = I_normalized / T` 和
-`V_corrected = V_normalized / T²`，最后才做空 Cell 相减。当前配置只保存
-透射率标量，因此归约将该值视为精确量，不额外传播透射率测量不确定度；
-monitor 分母的相关尺度误差仍会在径向平均中分别传播。
+归约先分别归一化样品和空 Cell，并对每个扫描应用相对立体角因子
+`C_relative`，再执行 `I_corrected = I_normalized·C_relative/T` 和
+`V_corrected = V_normalized·C_relative²/T²`，最后才做空 Cell 相减。
+当前配置只保存透射率标量，因此归约将该值视为精确量，不额外传播透射率
+测量不确定度；monitor 分母的相关尺度误差仍会在径向平均中分别传播。
 
 束流中心标定不需要波长或样探距，但必须显式指定提供像素尺寸的配置：
 
 ```powershell
 sans-reduce calibrate-beam-center `
-  data/Silver_8mm_500_4500rpm_8h_20260513_172825.txt `
+  data/Silver_8mm_500_4500rpm_18.5h.txt `
   --config config/DefaultConfig.yaml `
   --empty-cell data/empty_cell.txt `
   --mask config/mask.yaml `
@@ -276,7 +276,7 @@ sans-reduce calibrate-beam-center `
 
 ```powershell
 sans-reduce calibrate-detector-distance `
-  data/Silver_8mm_500_4500rpm_8h_20260513_172825.txt `
+  data/Silver_8mm_500_4500rpm_18.5h.txt `
   --config config/DefaultConfig.yaml `
   --empty-cell data/empty_cell.txt `
   --mask config/mask.yaml `
@@ -310,7 +310,7 @@ sans-reduce calibrate-detector-distance `
 ```text
 sample I(Q), reduction completed at 2026-07-22 14:35:20+08:00
 Q                   I(Q)                Sigma I(Q)
-1/angstrom          counts_per_sr       counts_per_sr
+1/angstrom          counts              counts
 1.8010000000e-03    2.5180000000e+02    3.2000000000e+00
 ```
 
@@ -329,9 +329,9 @@ Q                   I(Q)                Sigma I(Q)
 - 样品及可选空 Cell `Scan` 的全部字段和原始探测器矩阵；
 - 全部原始 ASCII、三份 YAML 的原文、路径、大小和 SHA-256；
 - 完整解析后的 `ReductionConfig`；
-- 原始计数、原始方差、样品与空 Cell 的归一化结果、立体角及其倒数、
-  每球面度二维强度和方差、可选透射率矫正、空 Cell 扣除和每 mm 厚度
-  归一化中间量；
+- 原始计数、原始方差、样品与空 Cell 的归一化结果、每像素立体角、束轴
+  参考立体角、相对修正因子、修正后的二维强度和方差、可选透射率矫正、
+  空 Cell 扣除和每 mm 厚度归一化中间量；
 - 配置有效像素矩阵、自动 beamstop 阴影矩阵、最终有效像素矩阵、q-map、
   解析后的 q 范围、q bin edges；
 - 最终 q、I、dI、`n_pixels`；
@@ -384,7 +384,8 @@ I_per_mm = I / sample_thickness_mm
 V_per_mm = V / sample_thickness_mm²
 ```
 
-因此最终单位例如为 `counts_per_million_monitor_per_sr_per_mm`。
+因此最终单位例如为 `counts_per_million_monitor_per_mm`。相对立体角修正
+使用无量纲因子，不会给强度单位追加 `_per_sr`。
 
 ## Python API
 

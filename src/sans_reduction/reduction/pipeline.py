@@ -40,7 +40,7 @@ logger = logging.getLogger(__name__)
 
 _BEIJING_TIMEZONE = timezone(timedelta(hours=8))
 
-SIMPLIFIED_PIPELINE_VERSION = 7
+SIMPLIFIED_PIPELINE_VERSION = 8
 
 _UNSUPPORTED_CORRECTION_FLAGS = (
     "subtract_blocked_beam",
@@ -63,12 +63,13 @@ def reduce_scan(
     calculates the detector q-map, resolves q-bin edges, and performs
     optionally masked unweighted radial averaging.
 
-    Solid-angle correction is always applied independently to normalized
-    sample and empty-cell data, converting intensities to values per
-    steradian.  Transmission correction is then optionally applied to each
-    scan before empty-cell subtraction.  Optional sample-thickness
-    normalization is applied after subtraction and uses millimetres.  The
-    configured and automatic
+    Relative solid-angle correction is always applied independently to
+    normalized sample and empty-cell data.  Each pixel is scaled by the
+    ratio of the on-axis reference solid angle to its own solid angle, so
+    intensity units are preserved.  Transmission correction is then
+    optionally applied to each scan before empty-cell subtraction.  Optional
+    sample-thickness normalization is applied after subtraction and uses
+    millimetres.  The configured and automatic
     beamstop masks are combined before q-range
     resolution.  The final valid-pixel mask affects q coverage and radial
     averaging without modifying detector arrays.  Other scientific
@@ -118,11 +119,13 @@ def reduce_scan(
         intensity_unit=normalized.intensity_unit,
     )
     logger.debug(
-        "Sample solid-angle correction completed: "
-        "solid_angle_min_sr=%.12g solid_angle_max_sr=%.12g "
+        "Sample relative solid-angle correction completed: "
+        "reference_solid_angle_sr=%.12g "
+        "correction_factor_min=%.12g correction_factor_max=%.12g "
         "intensity_unit=%s",
-        float(np.min(solid_angle_correction.solid_angle_sr)),
-        float(np.max(solid_angle_correction.solid_angle_sr)),
+        solid_angle_correction.reference_solid_angle_sr,
+        float(np.min(solid_angle_correction.relative_correction_factor)),
+        float(np.max(solid_angle_correction.relative_correction_factor)),
         solid_angle_correction.intensity_unit,
     )
 
@@ -589,7 +592,11 @@ def _build_metadata(
     }
     result["solid_angle_correction"] = {
         "status": "always_applied",
-        "operation": "detector_intensity_divided_by_pixel_solid_angle",
+        "mode": "relative_to_beam_axis",
+        "operation": (
+            "detector_intensity_multiplied_by_reference_to_pixel_"
+            "solid_angle_ratio"
+        ),
         "application_order": (
             "per_scan_after_normalization_before_optional_"
             "transmission_and_empty_cell_subtraction"
@@ -597,10 +604,16 @@ def _build_metadata(
         "geometry_model": "flat_rectangular_detector",
         "pixel_approximation": "pixel_center_differential_area",
         "solid_angle_unit": "sr",
-        "inverse_solid_angle_unit": "1/sr",
-        "formula": "A*L/(L^2+x^2+y^2)^(3/2)",
+        "solid_angle_formula": "A*L/(L^2+x^2+y^2)^(3/2)",
+        "reference_solid_angle_formula": "A/L^2",
+        "relative_correction_formula": (
+            "Omega_reference/Omega_pixel="
+            "(L^2+x^2+y^2)^(3/2)/L^3"
+        ),
+        "relative_correction_factor_unit": "1",
         "pixel_variance_model": (
-            "divide_independent_pixel_variance_by_solid_angle_squared"
+            "multiply_independent_pixel_variance_by_relative_"
+            "correction_factor_squared"
         ),
         "sample": {
             "input_intensity_unit": (
@@ -612,6 +625,19 @@ def _build_metadata(
             ),
             "solid_angle_max_sr": float(
                 np.max(solid_angle_correction.solid_angle_sr)
+            ),
+            "reference_solid_angle_sr": (
+                solid_angle_correction.reference_solid_angle_sr
+            ),
+            "relative_correction_factor_min": float(
+                np.min(
+                    solid_angle_correction.relative_correction_factor
+                )
+            ),
+            "relative_correction_factor_max": float(
+                np.max(
+                    solid_angle_correction.relative_correction_factor
+                )
             ),
         },
         "empty_cell": (

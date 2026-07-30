@@ -1,4 +1,4 @@
-"""Convert flat-detector pixel intensities to values per steradian."""
+"""Correct flat-detector intensities for relative pixel solid angle."""
 
 from dataclasses import dataclass
 from typing import Tuple
@@ -10,17 +10,21 @@ from .config import ReductionConfig
 
 @dataclass(frozen=True, eq=False)
 class SolidAngleCorrectionResult:
-    """Immutable detector data produced by solid-angle normalization.
+    """Immutable detector data produced by relative solid-angle correction.
 
     ``solid_angle_sr`` is the physical solid angle subtended by each flat
     rectangular detector pixel under the pixel-centre approximation.
-    Intensity is divided by that solid angle and variance by its square.
+    ``reference_solid_angle_sr`` is the on-axis value ``A / L**2``.
+    Intensity is multiplied by ``reference_solid_angle_sr / solid_angle_sr``
+    and variance by the square of that dimensionless factor, so intensity
+    units do not change.
     """
 
     intensity: np.ndarray
     variance: np.ndarray
     solid_angle_sr: np.ndarray
-    inverse_solid_angle_per_sr: np.ndarray
+    reference_solid_angle_sr: float
+    relative_correction_factor: np.ndarray
     input_intensity_unit: str
     intensity_unit: str
 
@@ -31,14 +35,17 @@ class SolidAngleCorrectionResult:
             "solid_angle_sr",
             self.solid_angle_sr,
         )
-        inverse_solid_angle = _as_detector_array(
-            "inverse_solid_angle_per_sr",
-            self.inverse_solid_angle_per_sr,
+        relative_correction_factor = _as_detector_array(
+            "relative_correction_factor",
+            self.relative_correction_factor,
         )
         for name, values in (
             ("variance", variance),
             ("solid_angle_sr", solid_angle),
-            ("inverse_solid_angle_per_sr", inverse_solid_angle),
+            (
+                "relative_correction_factor",
+                relative_correction_factor,
+            ),
         ):
             if values.shape != intensity.shape:
                 raise ValueError(
@@ -48,18 +55,23 @@ class SolidAngleCorrectionResult:
             raise ValueError("variance values must be non-negative.")
         if np.any(solid_angle <= 0):
             raise ValueError("solid_angle_sr values must be greater than zero.")
-        if np.any(inverse_solid_angle <= 0):
+        reference_solid_angle = _as_positive_finite_float(
+            "reference_solid_angle_sr",
+            self.reference_solid_angle_sr,
+        )
+        if np.any(relative_correction_factor <= 0):
             raise ValueError(
-                "inverse_solid_angle_per_sr values must be greater than zero."
+                "relative_correction_factor values must be greater than zero."
             )
         if not np.allclose(
-            inverse_solid_angle,
-            1.0 / solid_angle,
+            relative_correction_factor,
+            reference_solid_angle / solid_angle,
             rtol=1e-12,
             atol=0.0,
         ):
             raise ValueError(
-                "inverse_solid_angle_per_sr must equal 1 / solid_angle_sr."
+                "relative_correction_factor must equal "
+                "reference_solid_angle_sr / solid_angle_sr."
             )
 
         input_unit = _as_intensity_unit(
@@ -70,17 +82,17 @@ class SolidAngleCorrectionResult:
             "intensity_unit",
             self.intensity_unit,
         )
-        expected_unit = f"{input_unit}_per_sr"
-        if intensity_unit != expected_unit:
+        if intensity_unit != input_unit:
             raise ValueError(
-                "intensity_unit must equal input_intensity_unit + '_per_sr'."
+                "relative solid-angle correction must preserve the input "
+                "intensity unit."
             )
 
         for values in (
             intensity,
             variance,
             solid_angle,
-            inverse_solid_angle,
+            relative_correction_factor,
         ):
             values.setflags(write=False)
         object.__setattr__(self, "intensity", intensity)
@@ -88,8 +100,13 @@ class SolidAngleCorrectionResult:
         object.__setattr__(self, "solid_angle_sr", solid_angle)
         object.__setattr__(
             self,
-            "inverse_solid_angle_per_sr",
-            inverse_solid_angle,
+            "reference_solid_angle_sr",
+            reference_solid_angle,
+        )
+        object.__setattr__(
+            self,
+            "relative_correction_factor",
+            relative_correction_factor,
         )
         object.__setattr__(self, "input_intensity_unit", input_unit)
         object.__setattr__(self, "intensity_unit", intensity_unit)
@@ -145,7 +162,7 @@ def apply_solid_angle_correction(
         config: ReductionConfig,
         intensity_unit: str,
 ) -> SolidAngleCorrectionResult:
-    """Divide detector intensity by pixel solid angle and propagate variance."""
+    """Apply a dimensionless on-axis-relative solid-angle correction."""
 
     working_intensity = _as_detector_array("intensity", intensity)
     working_variance = _as_detector_array("variance", variance)
@@ -165,16 +182,23 @@ def apply_solid_angle_correction(
         working_intensity.shape,
         config,
     )
+    reference_solid_angle = (
+        config.pixel_size_x_mm
+        * config.pixel_size_y_mm
+        / config.detector_distance_mm ** 2
+    )
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-        inverse_solid_angle = 1.0 / solid_angle
-        corrected_intensity = working_intensity * inverse_solid_angle
+        relative_correction_factor = reference_solid_angle / solid_angle
+        corrected_intensity = (
+            working_intensity * relative_correction_factor
+        )
         corrected_variance = (
-            working_variance * inverse_solid_angle ** 2
+            working_variance * relative_correction_factor ** 2
         )
     for name, values in (
         ("intensity", corrected_intensity),
         ("variance", corrected_variance),
-        ("inverse solid angle", inverse_solid_angle),
+        ("relative correction factor", relative_correction_factor),
     ):
         if not np.all(np.isfinite(values)):
             raise ValueError(
@@ -185,9 +209,10 @@ def apply_solid_angle_correction(
         intensity=corrected_intensity,
         variance=corrected_variance,
         solid_angle_sr=solid_angle,
-        inverse_solid_angle_per_sr=inverse_solid_angle,
+        reference_solid_angle_sr=reference_solid_angle,
+        relative_correction_factor=relative_correction_factor,
         input_intensity_unit=input_unit,
-        intensity_unit=f"{input_unit}_per_sr",
+        intensity_unit=input_unit,
     )
 
 
@@ -247,6 +272,20 @@ def _as_intensity_unit(name: str, value: str) -> str:
     result = value.strip()
     if not result:
         raise ValueError(f"{name} must not be empty.")
+    return result
+
+
+def _as_positive_finite_float(name: str, value: float) -> float:
+    """Return a finite positive scalar float."""
+
+    if isinstance(value, bool) or not isinstance(
+            value,
+            (int, float, np.integer, np.floating),
+    ):
+        raise TypeError(f"{name} must be a real number.")
+    result = float(value)
+    if not np.isfinite(result) or result <= 0:
+        raise ValueError(f"{name} must be finite and greater than zero.")
     return result
 
 

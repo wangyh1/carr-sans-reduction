@@ -1,4 +1,4 @@
-"""Tests for mandatory flat-detector solid-angle normalization."""
+"""Tests for mandatory relative solid-angle correction."""
 
 import numpy as np
 import pytest
@@ -53,17 +53,18 @@ def test_solid_angle_map_is_symmetric_about_beam_center():
     assert solid_angle[1, 1] == np.max(solid_angle)
 
 
-def test_isotropic_counts_become_uniform_intensity_per_steradian():
+def test_isotropic_counts_become_uniform_at_reference_solid_angle():
     config = make_config(
         detector_distance_mm=10.0,
         beam_center_x_pixel=1.0,
         beam_center_y_pixel=1.0,
     )
     solid_angle = calculate_solid_angle_map((3, 3), config)
-    expected_intensity_per_sr = 250.0
-    expected_variance_per_sr2 = 16.0
-    measured_intensity = expected_intensity_per_sr * solid_angle
-    measured_variance = expected_variance_per_sr2 * solid_angle ** 2
+    intensity_density_per_sr = 250.0
+    variance_density_per_sr2 = 16.0
+    measured_intensity = intensity_density_per_sr * solid_angle
+    measured_variance = variance_density_per_sr2 * solid_angle ** 2
+    reference_solid_angle = 1.0 / 10.0 ** 2
 
     result = apply_solid_angle_correction(
         measured_intensity,
@@ -75,18 +76,21 @@ def test_isotropic_counts_become_uniform_intensity_per_steradian():
     assert isinstance(result, SolidAngleCorrectionResult)
     np.testing.assert_allclose(
         result.intensity,
-        expected_intensity_per_sr,
+        intensity_density_per_sr * reference_solid_angle,
     )
     np.testing.assert_allclose(
         result.variance,
-        expected_variance_per_sr2,
+        variance_density_per_sr2 * reference_solid_angle ** 2,
     )
     np.testing.assert_allclose(
-        result.inverse_solid_angle_per_sr,
-        1.0 / solid_angle,
+        result.relative_correction_factor,
+        reference_solid_angle / solid_angle,
     )
+    assert result.reference_solid_angle_sr == reference_solid_angle
+    assert result.relative_correction_factor[1, 1] == pytest.approx(1.0)
+    assert result.relative_correction_factor[0, 0] > 1.0
     assert result.input_intensity_unit == "counts"
-    assert result.intensity_unit == "counts_per_sr"
+    assert result.intensity_unit == "counts"
 
 
 def test_correction_detaches_and_freezes_all_result_arrays():
@@ -108,7 +112,7 @@ def test_correction_detaches_and_freezes_all_result_arrays():
         result.intensity,
         result.variance,
         result.solid_angle_sr,
-        result.inverse_solid_angle_per_sr,
+        result.relative_correction_factor,
     ):
         assert values.flags.writeable is False
 

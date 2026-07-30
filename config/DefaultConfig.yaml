@@ -1,5 +1,6 @@
-# 开发阶段使用的完整 SANS 配置示例。
-# 程序不会自动查找或加载本文件；每次运行都必须显式指定配置路径。
+# 旧单文件流程和独立标定命令使用的完整 SANS 配置示例。
+# 批次规约请改用 instrument、batch、sample information 三级 YAML；
+# 独立标定命令不会自动查找本文件，必须显式指定配置路径。
 
 # 探测器几何与标定参数。
 pixel_size_x_mm: 5.0
@@ -21,8 +22,8 @@ normalization_mode: monitor
 # 空 Cell 扣除同时适用于规约、束流中心标定和样探距标定；
 # 启用后，相应命令必须显式提供 --empty-cell。
 # 自动 beamstop mask 在空 Cell 扣除后从束芯暗区自适应识别，不需要直径、
-# 搜索半径或阈值参数。立体角修正始终执行并输出每球面度强度，没有配置
-# 开关；透射率矫正已接入规约，其他校正开关仍为预留接口。
+# 搜索半径或阈值参数。束轴参考的相对立体角修正始终执行，保持输入强度
+# 单位不变且没有配置开关；透射率矫正已接入规约，其他校正开关仍为预留接口。
 subtract_empty_cell: true
 auto_mask_beamstop: true
 subtract_blocked_beam: false

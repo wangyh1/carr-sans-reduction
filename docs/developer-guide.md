@@ -7,9 +7,9 @@
 当前 pipeline 只完成：
 
 ```text
-样品原始计数 ─→ 泊松方差 ─→ 独立归一化 ─→ I/Ω ─→ 可选 I/T ─┐
-                                                                ├→ 可选空 Cell 扣除
-空 Cell 计数 ─→ 泊松方差 ─→ 独立归一化 ─→ I/Ω ─→ 可选 I/T ─┘
+样品原始计数 ─→ 泊松方差 ─→ 独立归一化 ─→ I·Ω₀/Ω ─→ 可选 I/T ─┐
+                                                                   ├→ 可选空 Cell 扣除
+空 Cell 计数 ─→ 泊松方差 ─→ 独立归一化 ─→ I·Ω₀/Ω ─→ 可选 I/T ─┘
 → 可选按样品厚度（mm）归一化
 → 可选 beamstop 阴影自动 mask
 → q-map
@@ -119,7 +119,7 @@ pipeline 返回一个不可变的 [`ReductionResult`](../src/sans_reduction/redu
 - `raw_counts` 和泊松 `raw_variance`；
 - 样品及可选空 Cell 的 `NormalizationResult`；
 - 必有样品及可选空 Cell `SolidAngleCorrectionResult`，包含每像素立体角、
-  立体角倒数和每球面度二维强度/方差；
+  束轴参考立体角、无量纲相对修正因子和修正后的二维强度/方差；
 - 可选样品及空 Cell `TransmissionCorrectionResult`；
 - 可选 `ThicknessCorrectionResult`，厚度和输出单位均使用 mm；
 - 最终 `reduced_intensity` 和 `reduced_variance`；
@@ -151,8 +151,8 @@ result = reduce_scan(
 3. 将有限、非负探测器数据复制为 `float64 raw_counts`；
 4. 令 `raw_variance = raw_counts`，采用独立泊松像素方差；
 5. 分别对样品和可选空 Cell 调用 `normalize_detector_data()`；
-6. 分别调用 `apply_solid_angle_correction()`，强制把样品和空 Cell
-   转换为每球面度强度；
+6. 分别调用 `apply_solid_angle_correction()`，强制对样品和空 Cell
+   应用束轴参考的相对立体角修正；
 7. 启用透射率矫正时，分别调用 `apply_transmission_correction()`；
 8. 启用空 Cell 扣除时，强度相减、独立像素方差相加；
 9. 启用厚度归一化时，用 `sample_thickness_mm` 除强度，用其平方除方差；
@@ -181,8 +181,10 @@ result = reduce_scan(
 
 ```text
 Omega = A * L / (L² + r²)^(3/2)
-I_per_sr = I_normalized / Omega
-V_per_sr = V_normalized / Omega²
+Omega_reference = A / L²
+C_relative = Omega_reference / Omega = (1 + r²/L²)^(3/2)
+I_relative = I_normalized * C_relative
+V_relative = V_normalized * C_relative²
 ```
 
 ### 4.3 厚度归一化
@@ -198,23 +200,24 @@ V_per_mm = V / sample_thickness_mm²
 输出单位在输入强度单位后追加 `_per_mm`。旧的
 `sample_thickness_cm` 字段不再接受，也不做隐式单位换算。
 
-`Omega` 单位为 sr。该步骤始终执行，不读取配置开关，也没有 CLI
+`Omega` 和 `Omega_reference` 单位为 sr，二者之比无量纲，因此修正前后
+强度单位保持不变。该步骤始终执行，不读取配置开关，也没有 CLI
 停用入口。样品与空 Cell 使用同一几何矩阵；若两次扫描记录的探测器电机
-位置不同，pipeline 拒绝逐像素扣除。输出单位依次为 `counts_per_sr`、
-`counts_per_hour_per_sr` 或 `counts_per_million_monitor_per_sr`。
+位置不同，pipeline 拒绝逐像素扣除。输出单位依次为 `counts`、
+`counts_per_hour` 或 `counts_per_million_monitor`。
 
-这是像素中心微分面积近似，适用于当前平面探测器模型。结果是归一化计数
-每球面度；在完成灵敏度、厚度和绝对标定之前，不能解释为 `cm^-1` 绝对
-微分散射截面。
+这是像素中心微分面积近似，适用于当前平面探测器模型。结果表示归一到束轴
+参考像素立体角的相对强度，不是每球面度强度；在完成灵敏度和绝对标定
+之前，不能解释为 `cm^-1` 绝对微分散射截面。
 
 ### 4.3 透射率矫正
 
 [`apply_transmission_correction()`](../src/sans_reduction/reduction/transmission_correction.py)
-作用于已经转换为每球面度的二维数据：
+作用于已经完成相对立体角修正的二维数据：
 
 ```text
-I_corrected = I_per_sr / T
-V_corrected = V_per_sr / T²
+I_corrected = I_relative / T
+V_corrected = V_relative / T²
 ```
 
 启用 `apply_transmission` 时必须提供正且有限的 `sample_transmission`。
@@ -238,7 +241,7 @@ q-map 使用波长、样品到探测器距离、像素尺寸和束流中心计�
 任何二维强度或方差数组。每个非空 bin 保存：
 
 - bin 内 q 的算术平均；
-- bin 内每球面度强度的算术平均；
+- bin 内相对立体角修正后强度的算术平均；
 - 独立像素方差传播及共享 monitor 尺度项得到的 `Sigma I(Q)`；
 - 参与像素数。
 
@@ -338,7 +341,7 @@ output/snapshots/<generated_output_stem>.h5
 │   ├── normalized_intensity
 │   ├── normalized_variance
 │   ├── solid_angle_sr
-│   ├── inverse_solid_angle_per_sr
+│   ├── relative_solid_angle_correction_factor
 │   ├── solid_angle_corrected_intensity
 │   ├── solid_angle_corrected_variance
 │   ├── solid_angle_correction_json

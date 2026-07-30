@@ -1,5 +1,6 @@
 """Unit tests for explicit unified reduction YAML reading."""
 
+from pathlib import Path
 from textwrap import dedent
 
 import numpy as np
@@ -11,7 +12,11 @@ from sans_reduction.io.config_reader import (
     read_reduction_config,
 )
 from sans_reduction.models import Scan
-from sans_reduction.reduction import ReductionConfig
+from sans_reduction.reduction import (
+    ReductionConfig,
+    ReductionInputs,
+    reduce_scan,
+)
 
 
 def write_yaml(path, content):
@@ -85,6 +90,51 @@ def test_resolve_reduction_config_from_one_selected_file(tmp_path):
     assert config.q_bin_count == 128
     assert config.q_binning == "log"
     assert config.normalization_mode == "monitor"
+
+
+def test_repository_legacy_config_uses_relative_solid_angle_correction():
+    config_path = (
+        Path(__file__).resolve().parents[1]
+        / "config"
+        / "DefaultConfig.yaml"
+    )
+    scan = Scan(
+        scan_id="legacy_config_sample",
+        motor_positions=(0, 0),
+        count_time=1,
+        monitor_counts=1_000_000,
+        detector_data=np.full((3, 3), 10, dtype=np.int64),
+    )
+    config = read_reduction_config(
+        config_path,
+        scan=scan,
+        wavelength_angstrom=5.0,
+        beam_center=(1.0, 1.0),
+        overrides={
+            "subtract_empty_cell": False,
+            "auto_mask_beamstop": False,
+            "apply_transmission": False,
+        },
+    )
+
+    result = reduce_scan(
+        ReductionInputs(sample_scattering=scan),
+        config,
+    )
+
+    assert result.iq_curve.intensity_unit == "counts_per_million_monitor"
+    assert result.solid_angle_correction.intensity_unit == (
+        result.normalization.intensity_unit
+    )
+    assert result.solid_angle_correction.relative_correction_factor[
+        1, 1
+    ] == pytest.approx(1.0)
+    assert np.all(
+        result.solid_angle_correction.relative_correction_factor >= 1.0
+    )
+    assert result.provenance["solid_angle_correction"]["mode"] == (
+        "relative_to_beam_axis"
+    )
 
 
 @pytest.mark.parametrize(

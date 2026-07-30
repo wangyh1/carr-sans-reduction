@@ -177,12 +177,14 @@ def test_snapshot_contains_inputs_config_intermediates_result_and_provenance(
         )
         assert archive["intermediate/solid_angle_sr"].attrs["unit"] == "sr"
         np.testing.assert_allclose(
-            archive["intermediate/inverse_solid_angle_per_sr"][:],
-            result.solid_angle_correction.inverse_solid_angle_per_sr,
+            archive[
+                "intermediate/relative_solid_angle_correction_factor"
+            ][:],
+            result.solid_angle_correction.relative_correction_factor,
         )
         assert archive[
-            "intermediate/inverse_solid_angle_per_sr"
-        ].attrs["unit"] == "1/sr"
+            "intermediate/relative_solid_angle_correction_factor"
+        ].attrs["unit"] == "1"
         np.testing.assert_allclose(
             archive["intermediate/solid_angle_corrected_intensity"][:],
             result.solid_angle_correction.intensity,
@@ -196,9 +198,13 @@ def test_snapshot_contains_inputs_config_intermediates_result_and_provenance(
             "intermediate/solid_angle_correction_json",
         )
         assert solid_angle_metadata["status"] == "always_applied"
+        assert solid_angle_metadata["mode"] == "relative_to_beam_axis"
         assert solid_angle_metadata["solid_angle_unit"] == "sr"
+        assert solid_angle_metadata[
+            "reference_solid_angle_sr"
+        ] == result.solid_angle_correction.reference_solid_angle_sr
         assert solid_angle_metadata["output_intensity_unit"] == (
-            "counts_per_million_monitor_per_sr"
+            "counts_per_million_monitor"
         )
         assert (
             "transmission_corrected_intensity"

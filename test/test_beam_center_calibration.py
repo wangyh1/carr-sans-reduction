@@ -144,7 +144,7 @@ def test_calibrate_repository_silver_scan_from_single_strong_ring():
     data_path = (
         Path(__file__).resolve().parents[1]
         / "data"
-        / "Silver_8mm_500_4500rpm_8h_20260513_172825.txt"
+        / "Silver_8mm_500_4500rpm_18.5h.txt"
     )
     from sans_reduction.io import read_ascii_scan
 

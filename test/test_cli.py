@@ -354,7 +354,7 @@ def legacy_reduce_command_writes_named_user_curve_snapshot_and_logs(
     header = user_output.read_text(encoding="utf-8").splitlines()[:3]
     assert header[0].startswith("sample I(Q), reduction completed at ")
     assert header[1] == "Q\tI(Q)\tSigma I(Q)"
-    assert header[2] == "1/angstrom\tcounts_per_sr\tcounts_per_sr"
+    assert header[2] == "1/angstrom\tcounts\tcounts"
     values = np.loadtxt(
         user_output,
         delimiter="\t",
@@ -368,7 +368,7 @@ def legacy_reduce_command_writes_named_user_curve_snapshot_and_logs(
             values[:, 1],
             archive["result/intensity"][:],
         )
-        assert archive["result"].attrs["intensity_unit"] == "counts_per_sr"
+        assert archive["result"].attrs["intensity_unit"] == "counts"
         assert "apply_solid_angle" not in read_json_dataset(
             archive,
             "configuration/resolved_reduction_config_json",
@@ -376,7 +376,7 @@ def legacy_reduce_command_writes_named_user_curve_snapshot_and_logs(
         assert read_json_dataset(
             archive,
             "intermediate/solid_angle_correction_json",
-        )["status"] == "always_applied"
+        )["mode"] == "relative_to_beam_axis"
         provenance = read_json_dataset(
             archive, "provenance/reduction_provenance_json"
         )
