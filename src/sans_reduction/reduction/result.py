@@ -11,6 +11,7 @@ import numpy as np
 
 from sans_reduction.models import IqCurve, Scan
 
+from .absolute_scale import AbsoluteScaleResult
 from .beamstop_mask import BeamstopMaskResult
 from .config import ReductionConfig
 from .normalization import NormalizationResult
@@ -153,6 +154,7 @@ class ReductionResult:
         TransmissionCorrectionResult
     ] = None
     thickness_correction: Optional[ThicknessCorrectionResult] = None
+    absolute_scale: Optional[AbsoluteScaleResult] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.sample_scan, ScanSnapshot):
@@ -234,6 +236,13 @@ class ReductionResult:
             raise TypeError(
                 "thickness_correction must be a "
                 "ThicknessCorrectionResult or None."
+            )
+        if (
+            self.absolute_scale is not None
+            and not isinstance(self.absolute_scale, AbsoluteScaleResult)
+        ):
+            raise TypeError(
+                "absolute_scale must be an AbsoluteScaleResult or None."
             )
         if not isinstance(self.q_range, ResolvedQRange):
             raise TypeError("q_range must be a ResolvedQRange.")
@@ -468,6 +477,34 @@ class ReductionResult:
             raise ValueError(
                 "thickness correction result must match the configuration."
             )
+        expected_absolute_scale = self.config.absolute_scale_method != "none"
+        if expected_absolute_scale != (self.absolute_scale is not None):
+            raise ValueError(
+                "absolute-scale result state must match the configuration."
+            )
+        if self.absolute_scale is not None:
+            if self.absolute_scale.method != self.config.absolute_scale_method:
+                raise ValueError(
+                    "absolute-scale result method must match the configuration."
+                )
+            if self.absolute_scale.intensity.shape != raw_counts.shape:
+                raise ValueError(
+                    "absolute-scale result arrays must match raw_counts shape."
+                )
+            if not np.array_equal(
+                reduced_intensity,
+                self.absolute_scale.intensity,
+            ):
+                raise ValueError(
+                    "reduced_intensity must match the absolute-scale result."
+                )
+            if not np.array_equal(
+                reduced_variance,
+                self.absolute_scale.variance,
+            ):
+                raise ValueError(
+                    "reduced_variance must match the absolute-scale result."
+                )
         if len(q_bin_edges) != self.config.q_bin_count + 1:
             raise ValueError(
                 "q_bin_edges length must match config.q_bin_count."
@@ -479,9 +516,13 @@ class ReductionResult:
                 "iq_curve source_scan_id must match the sample scan."
             )
         expected_intensity_unit = (
-            self.solid_angle_correction.intensity_unit
-            if self.thickness_correction is None
-            else self.thickness_correction.intensity_unit
+            self.absolute_scale.intensity_unit
+            if self.absolute_scale is not None
+            else (
+                self.solid_angle_correction.intensity_unit
+                if self.thickness_correction is None
+                else self.thickness_correction.intensity_unit
+            )
         )
         if self.iq_curve.intensity_unit != expected_intensity_unit:
             raise ValueError(

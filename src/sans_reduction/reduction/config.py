@@ -49,6 +49,9 @@ class ReductionConfig:
     empty_cell_transmission: Optional[float] = None
     sample_thickness_mm: Optional[float] = None
     absolute_scale_factor: Optional[float] = None
+    absolute_scale_reference_file: Optional[str] = None
+    absolute_scale_q_min_inv_angstrom: Optional[float] = None
+    absolute_scale_q_max_inv_angstrom: Optional[float] = None
 
     _Q_BINNING_MODES: ClassVar[FrozenSet[str]] = frozenset({
         "linear",
@@ -62,6 +65,7 @@ class ReductionConfig:
     _ABSOLUTE_SCALE_METHODS: ClassVar[FrozenSet[str]] = frozenset({
         "none",
         "factor",
+        "reference_curve",
     })
     _BOOLEAN_FIELDS: ClassVar[tuple] = (
         "auto_mask_beamstop",
@@ -132,6 +136,18 @@ class ReductionConfig:
         absolute_scale_factor = self._as_optional_positive_float(
             "absolute_scale_factor", self.absolute_scale_factor
         )
+        absolute_scale_reference_file = self._as_optional_non_empty_text(
+            "absolute_scale_reference_file",
+            self.absolute_scale_reference_file,
+        )
+        absolute_scale_q_min = self._as_optional_finite_float(
+            "absolute_scale_q_min_inv_angstrom",
+            self.absolute_scale_q_min_inv_angstrom,
+        )
+        absolute_scale_q_max = self._as_optional_finite_float(
+            "absolute_scale_q_max_inv_angstrom",
+            self.absolute_scale_q_max_inv_angstrom,
+        )
 
         for name, value in (
             ("wavelength_angstrom", wavelength),
@@ -180,6 +196,44 @@ class ReductionConfig:
                 "absolute_scale_factor is required when "
                 "absolute_scale_method is 'factor'."
             )
+        if absolute_scale_method == "reference_curve":
+            if absolute_scale_reference_file is None:
+                raise ValueError(
+                    "absolute_scale_reference_file is required when "
+                    "absolute_scale_method is 'reference_curve'."
+                )
+            if absolute_scale_q_min is None or absolute_scale_q_max is None:
+                raise ValueError(
+                    "absolute_scale_q_min_inv_angstrom and "
+                    "absolute_scale_q_max_inv_angstrom are required when "
+                    "absolute_scale_method is 'reference_curve'."
+                )
+            if absolute_scale_q_min <= 0:
+                raise ValueError(
+                    "absolute_scale_q_min_inv_angstrom must be greater than zero."
+                )
+            if absolute_scale_q_max <= absolute_scale_q_min:
+                raise ValueError(
+                    "absolute_scale_q_max_inv_angstrom must be greater than "
+                    "absolute_scale_q_min_inv_angstrom."
+                )
+        if absolute_scale_method != "factor" and absolute_scale_factor is not None:
+            raise ValueError(
+                "absolute_scale_factor may only be set when "
+                "absolute_scale_method is 'factor'."
+            )
+        if (
+            absolute_scale_method != "reference_curve"
+            and any(value is not None for value in (
+                absolute_scale_reference_file,
+                absolute_scale_q_min,
+                absolute_scale_q_max,
+            ))
+        ):
+            raise ValueError(
+                "absolute scale reference file and q bounds may only be set "
+                "when absolute_scale_method is 'reference_curve'."
+            )
 
         normalized_values = {
             "wavelength_angstrom": wavelength,
@@ -198,6 +252,9 @@ class ReductionConfig:
             "empty_cell_transmission": empty_cell_transmission,
             "sample_thickness_mm": sample_thickness,
             "absolute_scale_factor": absolute_scale_factor,
+            "absolute_scale_reference_file": absolute_scale_reference_file,
+            "absolute_scale_q_min_inv_angstrom": absolute_scale_q_min,
+            "absolute_scale_q_max_inv_angstrom": absolute_scale_q_max,
         }
         for field_name, value in normalized_values.items():
             object.__setattr__(self, field_name, value)
@@ -233,6 +290,20 @@ class ReductionConfig:
         if value <= 0:
             raise ValueError(f"{name} must be greater than zero.")
         return value
+
+    @staticmethod
+    def _as_optional_non_empty_text(
+            name: str,
+            value: Optional[str],
+    ) -> Optional[str]:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise TypeError(f"{name} must be a string or None.")
+        result = value.strip()
+        if not result:
+            raise ValueError(f"{name} must not be empty.")
+        return result
 
     @staticmethod
     def _as_bin_count(value: int) -> int:

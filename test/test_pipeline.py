@@ -773,8 +773,6 @@ def test_reduction_inputs_rejects_invalid_masks(
         ({"subtract_blocked_beam": True}, "subtract_blocked_beam"),
         ({"subtract_dark_current": True}, "subtract_dark_current"),
         ({"apply_sensitivity": True}, "apply_sensitivity"),
-        ({"absolute_scale_method": "factor", "absolute_scale_factor": 2.0},
-         "absolute_scale_method"),
     ],
 )
 def test_pipeline_rejects_unimplemented_enabled_corrections(
@@ -782,6 +780,70 @@ def test_pipeline_rejects_unimplemented_enabled_corrections(
 ):
     with pytest.raises(NotImplementedError, match=field_name):
         run_reduction(config=make_config(**config_overrides))
+
+
+def test_pipeline_applies_configured_absolute_scale_factor():
+    baseline = run_reduction()
+    scaled = run_reduction(config=make_config(
+        absolute_scale_method="factor",
+        absolute_scale_factor=2.5,
+    ))
+
+    assert scaled.absolute_scale is not None
+    assert scaled.absolute_scale.method == "factor"
+    assert scaled.absolute_scale.scale_factor == pytest.approx(2.5)
+    assert scaled.iq_curve.intensity_unit == "1/cm"
+    np.testing.assert_allclose(
+        scaled.reduced_intensity,
+        baseline.reduced_intensity * 2.5,
+    )
+    np.testing.assert_allclose(
+        scaled.reduced_variance,
+        baseline.reduced_variance * 2.5 ** 2,
+    )
+    np.testing.assert_allclose(
+        scaled.iq_curve.intensity,
+        baseline.iq_curve.intensity * 2.5,
+    )
+    np.testing.assert_allclose(
+        scaled.iq_curve.uncertainty,
+        baseline.iq_curve.uncertainty * 2.5,
+    )
+    assert scaled.provenance["reduction_pipeline"]["absolute_scaled"] is True
+    assert scaled.provenance["absolute_scale"]["scale_factor"] == pytest.approx(2.5)
+    assert scaled.iq_curve.metadata["radial_average"]["absolute_scaled"] is True
+
+
+def test_pipeline_fits_and_applies_reference_curve_scale(tmp_path):
+    baseline = run_reduction()
+    reference_path = tmp_path / "reference.dat"
+    lines = []
+    for q, intensity in zip(
+        baseline.iq_curve.q,
+        baseline.iq_curve.intensity * 3.0,
+    ):
+        lines.append(
+            f"{q:.16g} {intensity:.16g} {intensity * 0.01:.16g} "
+            f"{intensity * 0.002:.16g} {intensity * 0.05:.16g} "
+            f"{intensity * 0.0513:.16g} {intensity * 0.1006:.16g}"
+        )
+    reference_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    scaled = run_reduction(config=make_config(
+        absolute_scale_method="reference_curve",
+        absolute_scale_reference_file=str(reference_path),
+        absolute_scale_q_min_inv_angstrom=float(baseline.iq_curve.q[0]),
+        absolute_scale_q_max_inv_angstrom=float(baseline.iq_curve.q[-1]),
+    ))
+
+    assert scaled.absolute_scale is not None
+    assert scaled.absolute_scale.method == "reference_curve"
+    assert scaled.absolute_scale.scale_factor == pytest.approx(3.0)
+    assert scaled.absolute_scale.fit_point_count == len(baseline.iq_curve)
+    np.testing.assert_allclose(
+        scaled.iq_curve.intensity,
+        baseline.iq_curve.intensity * 3.0,
+    )
+    assert scaled.provenance["absolute_scale"]["reference_sha256"]
 
 
 @pytest.mark.parametrize(

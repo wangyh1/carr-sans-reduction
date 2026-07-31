@@ -454,6 +454,23 @@ def reduce_command(args: argparse.Namespace) -> None:
             len(result.iq_curve),
             result.iq_curve.intensity_unit,
         )
+        if result.absolute_scale is not None:
+            logger.info(
+                "Absolute scale resolved: output_stem=%s method=%s "
+                "factor=%.12g fit_points=%s rms_relative_residual=%s",
+                item["output_stem"],
+                result.absolute_scale.method,
+                result.absolute_scale.scale_factor,
+                result.absolute_scale.fit_point_count,
+                (
+                    "n/a"
+                    if result.absolute_scale.rms_relative_residual is None
+                    else format(
+                        result.absolute_scale.rms_relative_residual,
+                        ".6g",
+                    )
+                ),
+            )
 
     resolved_mask_mapping = {
         "detector_shape": list(instrument.detector_shape),
@@ -468,6 +485,12 @@ def reduce_command(args: argparse.Namespace) -> None:
             "batch_configuration": (args.batch_config,),
             "sample_information": (args.sample_info,),
         }
+        if result.absolute_scale is not None and (
+            result.absolute_scale.reference_file is not None
+        ):
+            source_groups["absolute_scale_reference"] = (
+                Path(result.absolute_scale.reference_file),
+            )
         write_reduction_snapshot(
             result,
             item["snapshot_output"],

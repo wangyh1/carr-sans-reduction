@@ -217,6 +217,24 @@ def test_resolved_geometry_uses_sample_header_and_instrument_calibration(
     assert config.sample_thickness_mm == pytest.approx(1.07)
 
 
+def test_batch_resolves_absolute_reference_relative_to_batch_file(tmp_path):
+    reference = tmp_path / "reference.dat"
+    reference.write_text("0.05 1\n0.10 0.5\n", encoding="utf-8")
+    batch = read_batch_config(write_batch(
+        tmp_path / "batch.yaml",
+        extra=(
+            "absolute_scale_method: reference_curve\n"
+            "absolute_scale_reference_file: reference.dat\n"
+            "absolute_scale_q_min_inv_angstrom: 0.05\n"
+            "absolute_scale_q_max_inv_angstrom: 0.10\n"
+        ),
+    ))
+
+    assert batch.absolute_scale_reference_file == str(reference.resolve())
+    assert batch.absolute_scale_q_min_inv_angstrom == pytest.approx(0.05)
+    assert batch.absolute_scale_q_max_inv_angstrom == pytest.approx(0.10)
+
+
 def test_missing_position_calibration_is_rejected(tmp_path):
     instrument = read_instrument_config(
         write_instrument(tmp_path / "instrument.yaml")
@@ -295,3 +313,9 @@ def test_repository_workflow_examples_are_valid():
 
     assert instrument.instrument_id == batch.instrument_id
     assert batch.instrument_id == sample_info.instrument_id
+
+    absolute_batch = read_batch_config(
+        repository / "config" / "batch_glassy_carbon_absolute.yaml"
+    )
+    assert absolute_batch.absolute_scale_method == "reference_curve"
+    assert Path(absolute_batch.absolute_scale_reference_file).is_file()

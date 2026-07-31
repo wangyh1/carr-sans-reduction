@@ -5,12 +5,19 @@ from copy import deepcopy
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 import logging
+import math
 from typing import Any, Optional
 
 import numpy as np
 
 from sans_reduction.models import Scan
 
+from .absolute_scale import (
+    AbsoluteScaleResult,
+    apply_absolute_scale_factor,
+    fit_reference_curve_scale,
+    load_absolute_scale_reference,
+)
 from .beamstop_mask import BeamstopMaskResult, detect_beamstop_mask
 from .config import ReductionConfig
 from .normalization import NormalizationResult, normalize_detector_data
@@ -40,7 +47,7 @@ logger = logging.getLogger(__name__)
 
 _BEIJING_TIMEZONE = timezone(timedelta(hours=8))
 
-SIMPLIFIED_PIPELINE_VERSION = 8
+SIMPLIFIED_PIPELINE_VERSION = 9
 
 _UNSUPPORTED_CORRECTION_FLAGS = (
     "subtract_blocked_beam",
@@ -72,9 +79,9 @@ def reduce_scan(
     millimetres.  The configured and automatic
     beamstop masks are combined before q-range
     resolution.  The final valid-pixel mask affects q coverage and radial
-    averaging without modifying detector arrays.  Other scientific
-    corrections and absolute scaling remain outside this simplified
-    pipeline; enabling their config flags raises ``NotImplementedError``.
+    averaging without modifying detector arrays.  Absolute scaling is applied
+    last, either from a configured factor or by fitting a multiplicative
+    factor to a configured reference curve over an explicit q interval.
     """
 
     _validate_inputs(inputs, config, metadata)
@@ -302,6 +309,74 @@ def reduce_scan(
         config.q_binning,
         config.q_bin_count,
     )
+    absolute_scale_result = None
+    if config.absolute_scale_method == "reference_curve":
+        unscaled_curve = radial_average(
+            reduced_intensity,
+            reduced_variance,
+            q_map,
+            q_bin_edges,
+            source_scan_id=scan.scan_id,
+            intensity_unit=output_intensity_unit,
+            valid_pixel_mask=valid_pixel_mask,
+            corrections_applied=True,
+            relative_scale_uncertainty=relative_scale_uncertainty,
+            scale_uncertainty_components=scale_uncertainty_components,
+            metadata=metadata,
+        )
+        reference = load_absolute_scale_reference(
+            config.absolute_scale_reference_file
+        )
+        scale_factor, fit_diagnostics = fit_reference_curve_scale(
+            unscaled_curve,
+            reference,
+            q_min_inv_angstrom=(
+                config.absolute_scale_q_min_inv_angstrom
+            ),
+            q_max_inv_angstrom=(
+                config.absolute_scale_q_max_inv_angstrom
+            ),
+        )
+        absolute_scale_result = apply_absolute_scale_factor(
+            reduced_intensity,
+            reduced_variance,
+            scale_factor=scale_factor,
+            input_intensity_unit=output_intensity_unit,
+            method="reference_curve",
+            reference=reference,
+            fit_diagnostics=fit_diagnostics,
+        )
+    elif config.absolute_scale_method == "factor":
+        absolute_scale_result = apply_absolute_scale_factor(
+            reduced_intensity,
+            reduced_variance,
+            scale_factor=config.absolute_scale_factor,
+            input_intensity_unit=output_intensity_unit,
+        )
+
+    if absolute_scale_result is not None:
+        scale_factor = absolute_scale_result.scale_factor
+        reduced_intensity = absolute_scale_result.intensity
+        reduced_variance = absolute_scale_result.variance
+        output_intensity_unit = absolute_scale_result.intensity_unit
+        if scale_uncertainty_components is not None:
+            scale_uncertainty_components = {
+                name: (values * scale_factor, relative_uncertainty)
+                for name, (values, relative_uncertainty)
+                in scale_uncertainty_components.items()
+            }
+        relative_scale_uncertainty = float(math.hypot(
+            relative_scale_uncertainty,
+            absolute_scale_result.relative_scale_uncertainty,
+        ))
+        logger.debug(
+            "Absolute scaling completed: method=%s scale_factor=%.12g "
+            "intensity_unit=%s",
+            absolute_scale_result.method,
+            absolute_scale_result.scale_factor,
+            output_intensity_unit,
+        )
+
     result_metadata = _build_metadata(
         scan=scan,
         config=config,
@@ -316,6 +391,7 @@ def reduce_scan(
             empty_cell_transmission_correction
         ),
         thickness_correction=thickness_correction,
+        absolute_scale_result=absolute_scale_result,
         empty_cell_scan_id=(
             None
             if inputs.empty_cell_scattering is None
@@ -339,6 +415,7 @@ def reduce_scan(
         intensity_unit=output_intensity_unit,
         valid_pixel_mask=valid_pixel_mask,
         corrections_applied=True,
+        absolute_scaled=absolute_scale_result is not None,
         relative_scale_uncertainty=relative_scale_uncertainty,
         scale_uncertainty_components=scale_uncertainty_components,
         metadata=result_metadata,
@@ -369,6 +446,7 @@ def reduce_scan(
             empty_cell_transmission_correction
         ),
         thickness_correction=thickness_correction,
+        absolute_scale=absolute_scale_result,
         reduced_intensity=reduced_intensity,
         reduced_variance=reduced_variance,
         q_map=q_map,
@@ -528,9 +606,6 @@ def _reject_unsupported_corrections(config: ReductionConfig) -> None:
         for field_name in _UNSUPPORTED_CORRECTION_FLAGS
         if getattr(config, field_name)
     ]
-    if config.absolute_scale_method != "none":
-        enabled.append("absolute_scale_method")
-
     if enabled:
         names = ", ".join(enabled)
         raise NotImplementedError(
@@ -554,6 +629,7 @@ def _build_metadata(
             TransmissionCorrectionResult
         ],
         thickness_correction: Optional[ThicknessCorrectionResult],
+        absolute_scale_result: Optional[AbsoluteScaleResult],
         empty_cell_scan_id: Optional[str],
         q_range: ResolvedQRange,
         q_bin_edges: np.ndarray,
@@ -577,7 +653,7 @@ def _build_metadata(
         "detector_shape": list(scan.detector_shape),
         "mask_applied": bool(np.any(~valid_pixel_mask)),
         "corrections_applied": True,
-        "absolute_scaled": False,
+        "absolute_scaled": absolute_scale_result is not None,
     }
     result["reduction_config"] = asdict(config)
     result["normalization"] = {
@@ -762,6 +838,19 @@ def _build_metadata(
             else "divide_variance_by_sample_thickness_mm_squared"
         ),
     }
+    result["absolute_scale"] = (
+        {
+            "status": "not_requested",
+            "method": "none",
+            "output_intensity_unit": (
+                solid_angle_correction.intensity_unit
+                if thickness_correction is None
+                else thickness_correction.intensity_unit
+            ),
+        }
+        if absolute_scale_result is None
+        else absolute_scale_result.to_metadata()
+    )
     result["reference_subtraction"] = {
         "empty_cell_is_background": True,
         "empty_cell_status": (

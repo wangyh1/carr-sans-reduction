@@ -22,7 +22,12 @@ from sans_reduction.reduction import (
 )
 
 
-def make_result(*, with_empty_cell=False, with_transmission=False):
+def make_result(
+        *,
+        with_empty_cell=False,
+        with_transmission=False,
+        absolute_factor=None,
+):
     scan = Scan(
         scan_id="sample_001",
         source_file="sample_001.txt",
@@ -53,6 +58,10 @@ def make_result(*, with_empty_cell=False, with_transmission=False):
             if with_transmission and with_empty_cell
             else None
         ),
+        absolute_scale_method=(
+            "none" if absolute_factor is None else "factor"
+        ),
+        absolute_scale_factor=absolute_factor,
     )
     empty_cell = None
     if with_empty_cell:
@@ -86,6 +95,36 @@ def make_source_files(tmp_path):
 
 def read_json_dataset(archive, path):
     return json.loads(archive[path].asstr()[()])
+
+
+def test_snapshot_records_absolute_scaled_arrays_and_diagnostics(tmp_path):
+    result = make_result(absolute_factor=2.5)
+    raw_path, config_path = make_source_files(tmp_path)
+    output_path = tmp_path / "absolute.h5"
+
+    write_reduction_snapshot(
+        result,
+        output_path,
+        raw_input_path=raw_path,
+        config_path=config_path,
+    )
+
+    with h5py.File(output_path, "r") as archive:
+        np.testing.assert_allclose(
+            archive["intermediate/absolute_scaled_intensity"][:],
+            result.reduced_intensity,
+        )
+        np.testing.assert_allclose(
+            archive["intermediate/absolute_scaled_variance"][:],
+            result.reduced_variance,
+        )
+        metadata = read_json_dataset(
+            archive,
+            "intermediate/absolute_scale_json",
+        )
+        assert metadata["method"] == "factor"
+        assert metadata["scale_factor"] == pytest.approx(2.5)
+        assert archive["result"].attrs["intensity_unit"] == "1/cm"
 
 
 def test_snapshot_contains_inputs_config_intermediates_result_and_provenance(

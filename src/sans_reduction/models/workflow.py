@@ -191,6 +191,9 @@ class BatchConfig:
     apply_thickness: bool = False
     absolute_scale_method: str = "none"
     absolute_scale_factor: Optional[float] = None
+    absolute_scale_reference_file: Optional[str] = None
+    absolute_scale_q_min_inv_angstrom: Optional[float] = None
+    absolute_scale_q_max_inv_angstrom: Optional[float] = None
     transmission_threshold_ratio: float = 0.3
     transmission_morphology_size: int = 2
     transmission_smoothing_sigma_pixels: float = 0.5
@@ -209,6 +212,7 @@ class BatchConfig:
     _ABSOLUTE_SCALE_METHODS: ClassVar[frozenset[str]] = frozenset({
         "none",
         "factor",
+        "reference_curve",
     })
 
     def __post_init__(self) -> None:
@@ -275,10 +279,60 @@ class BatchConfig:
             "absolute_scale_factor",
             self.absolute_scale_factor,
         )
+        reference_file = _as_optional_non_empty_text(
+            "absolute_scale_reference_file",
+            self.absolute_scale_reference_file,
+        )
+        scale_q_min = _as_optional_finite_float(
+            "absolute_scale_q_min_inv_angstrom",
+            self.absolute_scale_q_min_inv_angstrom,
+        )
+        scale_q_max = _as_optional_finite_float(
+            "absolute_scale_q_max_inv_angstrom",
+            self.absolute_scale_q_max_inv_angstrom,
+        )
         if scale_method == "factor" and scale_factor is None:
             raise ValueError(
                 "absolute_scale_factor is required when "
                 "absolute_scale_method is 'factor'."
+            )
+        if scale_method == "reference_curve":
+            if reference_file is None:
+                raise ValueError(
+                    "absolute_scale_reference_file is required when "
+                    "absolute_scale_method is 'reference_curve'."
+                )
+            if scale_q_min is None or scale_q_max is None:
+                raise ValueError(
+                    "absolute_scale_q_min_inv_angstrom and "
+                    "absolute_scale_q_max_inv_angstrom are required when "
+                    "absolute_scale_method is 'reference_curve'."
+                )
+            if scale_q_min <= 0:
+                raise ValueError(
+                    "absolute_scale_q_min_inv_angstrom must be greater than zero."
+                )
+            if scale_q_max <= scale_q_min:
+                raise ValueError(
+                    "absolute_scale_q_max_inv_angstrom must be greater than "
+                    "absolute_scale_q_min_inv_angstrom."
+                )
+        if scale_method != "factor" and scale_factor is not None:
+            raise ValueError(
+                "absolute_scale_factor may only be set when "
+                "absolute_scale_method is 'factor'."
+            )
+        if (
+            scale_method != "reference_curve"
+            and any(value is not None for value in (
+                reference_file,
+                scale_q_min,
+                scale_q_max,
+            ))
+        ):
+            raise ValueError(
+                "absolute scale reference file and q bounds may only be set "
+                "when absolute_scale_method is 'reference_curve'."
             )
 
         threshold_ratio = _as_finite_float(
@@ -314,6 +368,17 @@ class BatchConfig:
         object.__setattr__(self, "q_max_inv_angstrom", q_max)
         object.__setattr__(self, "absolute_scale_method", scale_method)
         object.__setattr__(self, "absolute_scale_factor", scale_factor)
+        object.__setattr__(self, "absolute_scale_reference_file", reference_file)
+        object.__setattr__(
+            self,
+            "absolute_scale_q_min_inv_angstrom",
+            scale_q_min,
+        )
+        object.__setattr__(
+            self,
+            "absolute_scale_q_max_inv_angstrom",
+            scale_q_max,
+        )
         object.__setattr__(
             self,
             "transmission_threshold_ratio",
@@ -353,6 +418,15 @@ class BatchConfig:
             "apply_thickness": self.apply_thickness,
             "absolute_scale_method": self.absolute_scale_method,
             "absolute_scale_factor": self.absolute_scale_factor,
+            "absolute_scale_reference_file": (
+                self.absolute_scale_reference_file
+            ),
+            "absolute_scale_q_min_inv_angstrom": (
+                self.absolute_scale_q_min_inv_angstrom
+            ),
+            "absolute_scale_q_max_inv_angstrom": (
+                self.absolute_scale_q_max_inv_angstrom
+            ),
         }
 
 
@@ -601,6 +675,17 @@ def _as_optional_finite_float(
     if value is None:
         return None
     return _as_finite_float(name, value)
+
+
+def _as_optional_non_empty_text(name: str, value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise TypeError(f"{name} must be a string or None.")
+    result = value.strip()
+    if not result:
+        raise ValueError(f"{name} must not be empty.")
+    return result
 
 
 def _as_optional_positive_float(

@@ -56,6 +56,43 @@ def test_numeric_values_and_choices_are_normalized():
     assert config.absolute_scale_factor == 2.0
 
 
+def test_reference_curve_absolute_scale_parameters_are_normalized():
+    config = make_config(
+        absolute_scale_method=" REFERENCE_CURVE ",
+        absolute_scale_reference_file=" reference.dat ",
+        absolute_scale_q_min_inv_angstrom=0.05,
+        absolute_scale_q_max_inv_angstrom=0.15,
+    )
+
+    assert config.absolute_scale_method == "reference_curve"
+    assert config.absolute_scale_reference_file == "reference.dat"
+    assert config.absolute_scale_q_min_inv_angstrom == pytest.approx(0.05)
+    assert config.absolute_scale_q_max_inv_angstrom == pytest.approx(0.15)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"absolute_scale_method": "reference_curve"},
+        {
+            "absolute_scale_method": "reference_curve",
+            "absolute_scale_reference_file": "reference.dat",
+        },
+        {
+            "absolute_scale_method": "reference_curve",
+            "absolute_scale_reference_file": "reference.dat",
+            "absolute_scale_q_min_inv_angstrom": 0.15,
+            "absolute_scale_q_max_inv_angstrom": 0.05,
+        },
+    ],
+)
+def test_reference_curve_absolute_scale_requires_file_and_valid_q_window(
+        overrides,
+):
+    with pytest.raises(ValueError, match="absolute_scale"):
+        make_config(**overrides)
+
+
 def test_config_is_frozen():
     config = make_config()
 

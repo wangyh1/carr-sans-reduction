@@ -51,6 +51,9 @@ _BATCH_FIELDS = frozenset({
     "apply_thickness",
     "absolute_scale_method",
     "absolute_scale_factor",
+    "absolute_scale_reference_file",
+    "absolute_scale_q_min_inv_angstrom",
+    "absolute_scale_q_max_inv_angstrom",
     "transmission",
 })
 _TRANSMISSION_FIELDS = frozenset({
@@ -265,6 +268,35 @@ def read_batch_config(path: Union[str, Path]) -> BatchConfig:
                 f"{field_name} in {source_path} must use 'auto' instead "
                 "of null."
             )
+    reference_file = constructor_values.get("absolute_scale_reference_file")
+    if reference_file is not None:
+        if not isinstance(reference_file, str):
+            raise TypeError(
+                f"absolute_scale_reference_file in {source_path} must be a string."
+            )
+        raw_reference_path = Path(reference_file.strip())
+        if not raw_reference_path.name:
+            raise ValueError(
+                f"absolute_scale_reference_file in {source_path} must not be empty."
+            )
+        resolved_reference_path = (
+            raw_reference_path
+            if raw_reference_path.is_absolute()
+            else source_path.resolve().parent / raw_reference_path
+        ).resolve()
+        if not resolved_reference_path.exists():
+            raise FileNotFoundError(
+                "Absolute-scale reference file configured in "
+                f"{source_path} was not found: {resolved_reference_path}"
+            )
+        if not resolved_reference_path.is_file():
+            raise ValueError(
+                "Absolute-scale reference path configured in "
+                f"{source_path} is not a file: {resolved_reference_path}"
+            )
+        constructor_values["absolute_scale_reference_file"] = str(
+            resolved_reference_path
+        )
     try:
         return BatchConfig(**constructor_values)
     except (TypeError, ValueError) as error:

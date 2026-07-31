@@ -444,6 +444,28 @@ def _write_snapshot(
                 ),
             },
         )
+    if result.absolute_scale is not None:
+        _write_array(
+            intermediate,
+            "absolute_scaled_intensity",
+            result.absolute_scale.intensity,
+        )
+        intermediate["absolute_scaled_intensity"].attrs["unit"] = (
+            result.absolute_scale.intensity_unit
+        )
+        _write_array(
+            intermediate,
+            "absolute_scaled_variance",
+            result.absolute_scale.variance,
+        )
+        intermediate["absolute_scaled_variance"].attrs["unit"] = (
+            f"{result.absolute_scale.intensity_unit}^2"
+        )
+        _write_json_dataset(
+            intermediate,
+            "absolute_scale_json",
+            result.absolute_scale.to_metadata(),
+        )
     _write_array(
         intermediate,
         "reduced_intensity",
