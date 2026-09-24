@@ -133,10 +133,11 @@ def write_workflow(
         encoding="utf-8",
     )
     batch_values = {
-        "schema_version": 1,
+        "schema_version": 2,
         "instrument_id": "carr-sans-30m",
         "normalization_mode": normalization_mode,
         "subtract_empty_cell": subtract_empty_cell,
+        "absolute_calibration": {"enabled": False},
     }
     if transmission_settings is not None:
         batch_values["transmission"] = transmission_settings

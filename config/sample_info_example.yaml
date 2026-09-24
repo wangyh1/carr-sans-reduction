@@ -7,7 +7,7 @@ instrument_id: carr-sans-30m
 # 同一文件中所有 measurements 共用的实验条件。
 experimental_conditions:
   sample_aperture_diameter_mm: 8.0  # 替换为样品处光阑直径，单位 mm。
-  wavelength_angstrom: 6.0         # 替换为本批测量波长，单位 Å。
+  wavelength_angstrom: 6.0          # 替换为本批测量波长，单位 Å。
 
 measurements:
   # 每一项表示一个探测器位置下的一次样品测量。需要更多位置时复制本项。
@@ -25,3 +25,8 @@ measurements:
       - ../data/example_empty_cell_direct.txt
     air_direct:
       - ../data/example_air_direct.txt
+
+    # 直射束测量所用衰减片透过率及其相对标准不确定度。
+    # 未使用衰减片时填写 1.0；开启绝对标定时 transmission 必填。
+    air_direct_attenuator_transmission: 1.0
+    air_direct_attenuator_relative_standard_uncertainty: 0.0

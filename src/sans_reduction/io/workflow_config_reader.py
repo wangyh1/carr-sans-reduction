@@ -7,6 +7,7 @@ from typing import Any, Union
 import yaml
 
 from sans_reduction.models.workflow import (
+    AbsoluteCalibrationConfig,
     BatchConfig,
     ExperimentalConditions,
     InstrumentConfig,
@@ -49,12 +50,15 @@ _BATCH_FIELDS = frozenset({
     "apply_transmission",
     "subtract_empty_cell",
     "apply_thickness",
-    "absolute_scale_method",
-    "absolute_scale_factor",
-    "absolute_scale_reference_file",
-    "absolute_scale_q_min_inv_angstrom",
-    "absolute_scale_q_max_inv_angstrom",
+    "absolute_calibration",
     "transmission",
+})
+_ABSOLUTE_CALIBRATION_FIELDS = frozenset({
+    "enabled",
+    "threshold_ratio",
+    "morphology_size",
+    "smoothing_sigma_pixels",
+    "roi_dilation_iterations",
 })
 _TRANSMISSION_FIELDS = frozenset({
     "threshold_ratio",
@@ -73,6 +77,17 @@ _CONDITION_FIELDS = frozenset({
     "wavelength_angstrom",
 })
 _MEASUREMENT_FIELDS = frozenset({
+    "sample_name",
+    "sample_thickness_mm",
+    "sample_scattering",
+    "empty_cell_scattering",
+    "sample_direct",
+    "empty_cell_direct",
+    "air_direct",
+    "air_direct_attenuator_transmission",
+    "air_direct_attenuator_relative_standard_uncertainty",
+})
+_REQUIRED_MEASUREMENT_FIELDS = frozenset({
     "sample_name",
     "sample_thickness_mm",
     "sample_scattering",
@@ -225,7 +240,11 @@ def read_batch_config(path: Union[str, Path]) -> BatchConfig:
     _validate_fields(
         values,
         allowed=_BATCH_FIELDS,
-        required={"schema_version", "instrument_id"},
+        required={
+            "schema_version",
+            "instrument_id",
+            "absolute_calibration",
+        },
         source=f"batch configuration {source_path}",
     )
     transmission = _as_mapping(
@@ -241,7 +260,7 @@ def read_batch_config(path: Union[str, Path]) -> BatchConfig:
     constructor_values = {
         key: value
         for key, value in values.items()
-        if key != "transmission"
+        if key not in {"transmission", "absolute_calibration"}
     }
     for source_name, target_name in (
         ("threshold_ratio", "transmission_threshold_ratio"),
@@ -268,41 +287,37 @@ def read_batch_config(path: Union[str, Path]) -> BatchConfig:
                 f"{field_name} in {source_path} must use 'auto' instead "
                 "of null."
             )
-    reference_file = constructor_values.get("absolute_scale_reference_file")
-    if reference_file is not None:
-        if not isinstance(reference_file, str):
-            raise TypeError(
-                f"absolute_scale_reference_file in {source_path} must be a string."
-            )
-        raw_reference_path = Path(reference_file.strip())
-        if not raw_reference_path.name:
-            raise ValueError(
-                f"absolute_scale_reference_file in {source_path} must not be empty."
-            )
-        resolved_reference_path = (
-            raw_reference_path
-            if raw_reference_path.is_absolute()
-            else source_path.resolve().parent / raw_reference_path
-        ).resolve()
-        if not resolved_reference_path.exists():
-            raise FileNotFoundError(
-                "Absolute-scale reference file configured in "
-                f"{source_path} was not found: {resolved_reference_path}"
-            )
-        if not resolved_reference_path.is_file():
-            raise ValueError(
-                "Absolute-scale reference path configured in "
-                f"{source_path} is not a file: {resolved_reference_path}"
-            )
-        constructor_values["absolute_scale_reference_file"] = str(
-            resolved_reference_path
+    constructor_values["absolute_calibration"] = (
+        _parse_absolute_calibration(
+            values["absolute_calibration"],
+            source_path=source_path,
         )
+    )
     try:
         return BatchConfig(**constructor_values)
     except (TypeError, ValueError) as error:
         raise type(error)(
             f"Invalid batch configuration {source_path}: {error}"
         ) from error
+
+
+def _parse_absolute_calibration(
+        value: Any,
+        *,
+        source_path: Path,
+) -> AbsoluteCalibrationConfig:
+    location = f"absolute_calibration in {source_path}"
+    mapping = _as_mapping(value, location)
+    _validate_fields(
+        mapping,
+        allowed=_ABSOLUTE_CALIBRATION_FIELDS,
+        required={"enabled"},
+        source=location,
+    )
+    try:
+        return AbsoluteCalibrationConfig(**mapping)
+    except (TypeError, ValueError) as error:
+        raise type(error)(f"Invalid {location}: {error}") from error
 
 
 def read_sample_info(path: Union[str, Path]) -> SampleInfo:
@@ -337,7 +352,7 @@ def read_sample_info(path: Union[str, Path]) -> SampleInfo:
         _validate_fields(
             mapping,
             allowed=_MEASUREMENT_FIELDS,
-            required=_MEASUREMENT_FIELDS,
+            required=_REQUIRED_MEASUREMENT_FIELDS,
             source=location,
         )
         try:

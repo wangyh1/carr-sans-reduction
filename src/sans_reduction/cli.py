@@ -34,6 +34,7 @@ from sans_reduction.models.workflow import MeasurementInfo
 from sans_reduction.reduction import (
     ReductionInputs,
     reduce_scan,
+    resolve_absolute_calibration,
 )
 
 
@@ -305,6 +306,8 @@ def reduce_command(args: argparse.Namespace) -> None:
         required_roles.extend(("air_direct", "sample_direct"))
         if batch.subtract_empty_cell:
             required_roles.append("empty_cell_direct")
+    elif batch.absolute_calibration.enabled:
+        required_roles.append("air_direct")
     for index, measurement in enumerate(sample_info.measurements):
         workflow_measurement = prepare_workflow_measurement(
             context,
@@ -386,6 +389,32 @@ def reduce_command(args: argparse.Namespace) -> None:
                 else empty_cell_transmission_result.transmission
             ),
         )
+        absolute_calibration = None
+        if batch.absolute_calibration.enabled:
+            calibration_config = batch.absolute_calibration
+            absolute_calibration = resolve_absolute_calibration(
+                workflow_measurement.scans["air_direct"],
+                detector_distance_mm=config.detector_distance_mm,
+                pixel_size_x_mm=config.pixel_size_x_mm,
+                pixel_size_y_mm=config.pixel_size_y_mm,
+                attenuator_transmission=(
+                    measurement.air_direct_attenuator_transmission
+                ),
+                attenuator_relative_standard_uncertainty=(
+                    measurement
+                    .air_direct_attenuator_relative_standard_uncertainty
+                ),
+                normalization_mode=batch.normalization_mode,
+                valid_pixel_mask=valid_pixel_mask,
+                threshold_ratio=calibration_config.threshold_ratio,
+                morphology_size=calibration_config.morphology_size,
+                smoothing_sigma_pixels=(
+                    calibration_config.smoothing_sigma_pixels
+                ),
+                roi_dilation_iterations=(
+                    calibration_config.roi_dilation_iterations
+                ),
+            )
         user_output, snapshot_output = _resolve_output_paths(
             args.output_dir,
             output_stem,
@@ -417,6 +446,7 @@ def reduce_command(args: argparse.Namespace) -> None:
             "empty_cell_transmission_result": (
                 empty_cell_transmission_result
             ),
+            "absolute_calibration": absolute_calibration,
         })
 
     completed = []
@@ -445,6 +475,7 @@ def reduce_command(args: argparse.Namespace) -> None:
                     item["empty_cell_transmission_result"]
                 ),
             ),
+            absolute_calibration=item["absolute_calibration"],
         )
         completed.append((item, result))
         logger.info(
@@ -454,22 +485,14 @@ def reduce_command(args: argparse.Namespace) -> None:
             len(result.iq_curve),
             result.iq_curve.intensity_unit,
         )
-        if result.absolute_scale is not None:
+        if result.absolute_calibration is not None:
             logger.info(
-                "Absolute scale resolved: output_stem=%s method=%s "
-                "factor=%.12g fit_points=%s rms_relative_residual=%s",
+                "Absolute calibration applied: output_stem=%s method=%s "
+                "factor=%.12g incident_intensity=%.12g",
                 item["output_stem"],
-                result.absolute_scale.method,
-                result.absolute_scale.scale_factor,
-                result.absolute_scale.fit_point_count,
-                (
-                    "n/a"
-                    if result.absolute_scale.rms_relative_residual is None
-                    else format(
-                        result.absolute_scale.rms_relative_residual,
-                        ".6g",
-                    )
-                ),
+                result.absolute_calibration.method,
+                result.absolute_calibration.scale_factor,
+                result.absolute_calibration.calibration.incident_intensity,
             )
 
     resolved_mask_mapping = {
@@ -485,12 +508,6 @@ def reduce_command(args: argparse.Namespace) -> None:
             "batch_configuration": (args.batch_config,),
             "sample_information": (args.sample_info,),
         }
-        if result.absolute_scale is not None and (
-            result.absolute_scale.reference_file is not None
-        ):
-            source_groups["absolute_scale_reference"] = (
-                Path(result.absolute_scale.reference_file),
-            )
         write_reduction_snapshot(
             result,
             item["snapshot_output"],

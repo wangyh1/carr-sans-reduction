@@ -15,6 +15,7 @@
 → q-map
 → 配置 mask 与自动 mask 合并
 → 最终 mask 后的 q 范围和 bin edges
+→ 可选应用本测量空气直射束 I0 的绝对标定
 → 最终 mask 后的无权径向平均
 → I(q)
 ```
@@ -23,13 +24,14 @@
 
 - dark current 和探测器灵敏度校正；
 - 独立 blocked-beam 测量的数值扣除；
-- 绝对强度标定；
 - q 分辨率及 `Sigma Q`。
 
 配置中启用未实现步骤，或向 pipeline 传入 blocked beam 测量，都会抛出
 `NotImplementedError`。立体角修正始终执行，没有 YAML flag 或 CLI
 停用选项。批量 CLI 会从样品信息中的直射束文件自动计算透射率，并将标量
 写入本次解析后的 `ReductionConfig`；独立透射率命令仍用于诊断报告。
+绝对标定开启时，CLI 使用每条样品测量的 `air_direct` 和衰减片透过率计算
+I0，再按对应样探距求乘法因子。I0 ROI 与透射率 ROI 分别配置。
 
 ## 2. 模块结构
 
@@ -64,6 +66,7 @@ src/sans_reduction/
     ├── q_range.py
     ├── radial_average.py
     ├── reference_subtraction.py
+    ├── absolute_calibration.py
     ├── result.py
     ├── thickness_correction.py
     ├── transmission_correction.py
@@ -226,7 +229,46 @@ V_corrected = V_relative / T²
 精确量。monitor 的相对尺度不确定度在乘以 `1/T` 后保持不变，径向平均
 使用矫正后的样品和空 Cell 强度分别传播。
 
-### 4.4 q-map 与 q 范围
+### 4.4 直射束 I0 绝对标定
+
+批次 YAML 中的 `absolute_calibration.enabled` 控制绝对标定。启用时必须同时
+启用透射率校正与厚度归一化；每条样品测量必须提供 `air_direct` 与
+`air_direct_attenuator_transmission`。未用衰减片时明确填写 `1.0`；使用衰减片
+时填写实测透过率 `0 < T_att <= 1`。可选填写
+`air_direct_attenuator_relative_standard_uncertainty`，默认 `0.0`。旧的
+`absolute_scale`、参考曲线拟合和标样列表不再接受。
+
+I0 ROI 与透射率 ROI 使用同一束斑识别算法，但各自配置。批次模板
+[`config/batch.yaml`](../config/batch.yaml)
+为 I0 使用 2 次 ROI 扩张，透射率使用 0 次；前者纳入直射束尾部，后者用于
+稳定计算样品与空气直射束之比。每条样品关联自身的空气直射束；多个散射
+探测器位置可以复用该文件，各位置仍分别按自身样探距 L 计算参考像素立体角。
+
+现有规约先按透射率校正、扣除空 Cell，再除以样品厚度（mm）；相对立体角
+校正把每像素强度统一到束轴参考像素。最后应用：
+
+```text
+I0_measured = sum_ROI(air_direct counts) × normalization_scale
+I0 = I0_measured / T_att
+Omega0(L) = pixel_size_x × pixel_size_y / L²
+C(L) = 10 / [I0 × Omega0(L)]
+I_absolute = C(L) × I_before_absolute
+Var_pixel_absolute = C(L)² × Var_pixel_before_absolute
+```
+
+`10` 把按 mm 归一化的强度换算成按 cm 归一化；样品透射率已在前一步应用，
+这里不重复除以透射率。`ResolvedAbsoluteCalibration` 保存 I0、ROI、衰减片
+输入与因子，`AbsoluteCalibrationResult` 保存应用后的二维强度和方差。
+快照的 `absolute_calibration_json` 与 `absolute_calibration_roi_mask` 可供复核。
+
+I0 的相对尺度标准不确定度包括直射束 ROI 泊松计数、monitor 泊松项
+（monitor 归一化时）及配置的衰减片透过率不确定度，并作为共享尺度项进入
+一维 `Sigma I(Q)`。样品透射率统计不确定度及其与 I0 共用直射束的协方差、
+样品厚度、像素几何和 ROI 选择的系统不确定度尚未纳入该列。
+
+SRM3600 仅用于离线核查，不参与标定因子的计算或主规约流程。
+
+### 4.5 q-map 与 q 范围
 
 q-map 使用波长、样品到探测器距离、像素尺寸和束流中心计算每个像素的散射矢量模。像素坐标遵循 NumPy 的 `detector_data[y, x]`。
 
@@ -234,7 +276,7 @@ q-map 使用波长、样品到探测器距离、像素尺寸和束流中心计�
 手动 `q_min` 或 `q_max` 必须落在 mask 后的自动覆盖范围内，不会被静默
 裁剪。bin edges 可为线性或对数。
 
-### 4.5 径向平均
+### 4.6 径向平均
 
 当前支持有效像素 mask，但不使用加权平均。mask 只参与像素选择，不修改
 任何二维强度或方差数组。每个非空 bin 保存：
@@ -246,7 +288,7 @@ q-map 使用波长、样品到探测器距离、像素尺寸和束流中心计�
 
 空 bin 从最终 `IqCurve` 删除。尚无 q-resolution 模型，因此不生成 `Sigma Q`。
 
-### 4.6 Mask 定义
+### 4.7 Mask 定义
 
 仪器配置读取器把 `detector.mask.regions` 解析为不可变
 `MaskDefinition`；`compile_valid_pixel_mask()` 根据仪器探测器尺寸生成
@@ -254,7 +296,7 @@ q-map 使用波长、样品到探测器距离、像素尺寸和束流中心计�
 `edge`，所有启用区域取并集。解析器拒绝重复键、未知字段、重复区域名、
 越界坐标、无效边缘宽度和探测器尺寸不匹配。
 
-### 4.7 Beamstop 阴影自动 mask
+### 4.8 Beamstop 阴影自动 mask
 
 `auto_mask_beamstop: true` 启用无仪器尺寸参数的
 `detect_beamstop_mask()`。检测在空 Cell 扣除后、q-map 之前执行：
@@ -351,6 +393,10 @@ output/snapshots/<generated_output_stem>.h5
 │   ├── empty_cell_solid_angle_corrected_* [optional]
 │   ├── thickness_normalized_* [optional]
 │   ├── thickness_correction_json [optional]
+│   ├── absolute_calibrated_intensity [optional]
+│   ├── absolute_calibrated_variance [optional]
+│   ├── absolute_calibration_roi_mask [optional]
+│   ├── absolute_calibration_json [optional]
 │   ├── configured_valid_pixel_mask
 │   ├── beamstop_shadow_mask
 │   ├── beamstop_detection_json
@@ -375,8 +421,8 @@ output/snapshots/<generated_output_stem>.h5
 
 Python 库调用可省略原始扫描、空 Cell、配置和 mask 的源文件路径，此时快照仍保存
 计算状态，但相应 `provided` 属性为 false。批量 CLI 在 `groups` 下归档
-五类测量文件以及仪器、批次、样品信息三份 YAML；内嵌 mask 的解析结果
-不含独立 `version` 字段。
+五类测量文件以及仪器、批次、样品信息三份 YAML。启用绝对标定后，I0 ROI
+与因子记录在中间结果中；内嵌 mask 的解析结果不含独立 `version` 字段。
 
 ## 7. CLI 输出规则
 

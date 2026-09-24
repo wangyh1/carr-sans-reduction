@@ -11,7 +11,7 @@ import numpy as np
 
 from sans_reduction.models import IqCurve, Scan
 
-from .absolute_scale import AbsoluteScaleResult
+from .absolute_calibration import AbsoluteCalibrationResult
 from .beamstop_mask import BeamstopMaskResult
 from .config import ReductionConfig
 from .normalization import NormalizationResult
@@ -154,7 +154,7 @@ class ReductionResult:
         TransmissionCorrectionResult
     ] = None
     thickness_correction: Optional[ThicknessCorrectionResult] = None
-    absolute_scale: Optional[AbsoluteScaleResult] = None
+    absolute_calibration: Optional[AbsoluteCalibrationResult] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.sample_scan, ScanSnapshot):
@@ -238,11 +238,15 @@ class ReductionResult:
                 "ThicknessCorrectionResult or None."
             )
         if (
-            self.absolute_scale is not None
-            and not isinstance(self.absolute_scale, AbsoluteScaleResult)
+            self.absolute_calibration is not None
+            and not isinstance(
+                self.absolute_calibration,
+                AbsoluteCalibrationResult,
+            )
         ):
             raise TypeError(
-                "absolute_scale must be an AbsoluteScaleResult or None."
+                "absolute_calibration must be an "
+                "AbsoluteCalibrationResult or None."
             )
         if not isinstance(self.q_range, ResolvedQRange):
             raise TypeError("q_range must be a ResolvedQRange.")
@@ -477,33 +481,42 @@ class ReductionResult:
             raise ValueError(
                 "thickness correction result must match the configuration."
             )
-        expected_absolute_scale = self.config.absolute_scale_method != "none"
-        if expected_absolute_scale != (self.absolute_scale is not None):
+        if self.config.apply_absolute_calibration != (
+            self.absolute_calibration is not None
+        ):
             raise ValueError(
-                "absolute-scale result state must match the configuration."
+                "absolute-calibration result state must match the "
+                "configuration."
             )
-        if self.absolute_scale is not None:
-            if self.absolute_scale.method != self.config.absolute_scale_method:
+        if self.absolute_calibration is not None:
+            if self.absolute_calibration.intensity.shape != raw_counts.shape:
                 raise ValueError(
-                    "absolute-scale result method must match the configuration."
+                    "absolute-calibration result arrays must match "
+                    "raw_counts shape."
                 )
-            if self.absolute_scale.intensity.shape != raw_counts.shape:
+            if (
+                self.absolute_calibration.calibration.roi_mask.shape
+                != raw_counts.shape
+            ):
                 raise ValueError(
-                    "absolute-scale result arrays must match raw_counts shape."
+                    "absolute-calibration ROI mask must match raw_counts "
+                    "shape."
                 )
             if not np.array_equal(
                 reduced_intensity,
-                self.absolute_scale.intensity,
+                self.absolute_calibration.intensity,
             ):
                 raise ValueError(
-                    "reduced_intensity must match the absolute-scale result."
+                    "reduced_intensity must match the absolute-calibration "
+                    "result."
                 )
             if not np.array_equal(
                 reduced_variance,
-                self.absolute_scale.variance,
+                self.absolute_calibration.variance,
             ):
                 raise ValueError(
-                    "reduced_variance must match the absolute-scale result."
+                    "reduced_variance must match the absolute-calibration "
+                    "result."
                 )
         if len(q_bin_edges) != self.config.q_bin_count + 1:
             raise ValueError(
@@ -516,8 +529,8 @@ class ReductionResult:
                 "iq_curve source_scan_id must match the sample scan."
             )
         expected_intensity_unit = (
-            self.absolute_scale.intensity_unit
-            if self.absolute_scale is not None
+            self.absolute_calibration.intensity_unit
+            if self.absolute_calibration is not None
             else (
                 self.solid_angle_correction.intensity_unit
                 if self.thickness_correction is None

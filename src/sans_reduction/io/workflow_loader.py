@@ -99,6 +99,18 @@ def load_workflow_context(
             "sample-information instrument_id does not match the instrument "
             "configuration."
         )
+    if batch.absolute_calibration.enabled:
+        missing = [
+            index
+            for index, measurement in enumerate(sample_info.measurements)
+            if measurement.air_direct_attenuator_transmission is None
+        ]
+        if missing:
+            raise ValueError(
+                "air_direct_attenuator_transmission is required for every "
+                "measurement when absolute calibration is enabled; missing "
+                f"measurement indices: {missing}."
+            )
 
     valid_pixel_mask = compile_valid_pixel_mask(
         instrument.mask_definition,

@@ -3,8 +3,7 @@
 将 CARR 堆 SANS 谱仪产生的 ASCII 原始探测器数据规约为一维 `I(q)` 曲线，并同时保存可追溯的开发快照。
 
 当前版本已经走通强制相对立体角修正、有效像素 mask、透射率矫正、空 Cell
-扣除和 beamstop 阴影自动 mask，但尚无绝对强度标定。结果适合开发验证，
-尚不能直接作为正式实验结论或发表数据。
+扣除、beamstop 阴影自动 mask，以及以空气直射束 I0 为基准的可选绝对强度标定。
 
 ## 当前流程
 
@@ -17,6 +16,7 @@
   → 可选 beamstop 阴影自动检测并与配置 mask 合并
   → q-map
   → 最终 mask 后的自动 q 范围及手动边界解析
+  → 可选：由本测量的空气直射束 I0 计算并应用绝对标定因子
   → 最终 mask 后的无权径向平均
   → ReductionResult
        ├─ output/<sample>_<aperture>mm_<wavelength>A_<position>m.dat
@@ -40,12 +40,14 @@
 - 使用该探测器位置对应束心的单扫描样探距电机偏移标定；
 - 仪器配置内嵌 mask、有效像素编译及 mask 后的径向平均；
 - 无需 beamstop 直径、搜索半径或阈值输入的束挡阴影自动 mask；
+- 批次级绝对标定开关、独立 I0 ROI、衰减片透过率输入与来源归档；
 - 完整 `ReductionResult` 及双结果输出；
 - `reduce` CLI 与分级日志。
 
-尚未实现：暗计数、灵敏度、独立 blocked-beam 测量数值扣除
-以及绝对强度标定。相关配置一旦启用会明确失败，不会被静默忽略。立体角
-修正是规约的固定步骤，没有 YAML 开关或 CLI 停用选项。
+尚未实现：暗计数、灵敏度和独立 blocked-beam 测量数值扣除。相关配置一旦
+启用会明确失败，不会被静默忽略。立体角修正是规约的固定步骤，没有 YAML
+开关或 CLI 停用选项。绝对标定配置见
+[`docs/developer-guide.md`](docs/developer-guide.md)。
 
 ## 安装
 
@@ -176,6 +178,8 @@ subtract_empty_cell: true
   sample_direct: [../data/sample_direct.txt]
   empty_cell_direct: [../data/empty_cell_direct.txt]
   air_direct: [../data/air_direct.txt]
+  air_direct_attenuator_transmission: 1.0
+  air_direct_attenuator_relative_standard_uncertainty: 0.0
 ```
 
 所有扫描字段始终使用数组；多个文件会在探测器形状和电机位置一致性校验
@@ -335,10 +339,10 @@ Q                   I(Q)                Sigma I(Q)
    ID、像素尺寸、探测器尺寸、样探距偏移、内嵌 mask，以及各探测器电机
    位置对应的束芯标定；
 2. [`config/batch.yaml`](config/batch.yaml)：本批次共用的归一化模式、
-   q 分 bin、校正开关和透射率 ROI 参数；这里禁止波长、探测器电机位置
-   和束芯字段；
+   q 分 bin、校正开关、透射率 ROI 参数和绝对标定开关及 I0 ROI 参数；
 3. [`config/sample_info_example.yaml`](config/sample_info_example.yaml)：
-   波长、样品光阑直径，以及每个测量的样品名、厚度和五组数据文件。
+   波长、样品光阑直径，以及每个测量的样品名、厚度、五组数据文件和直射束
+   衰减片透过率。
 
 三份文件的 `instrument_id` 必须全部为 `carr-sans-30m`。样品厚度在配置、
 计算和输出单位中始终使用 `mm`。样品散射、空 Cell 散射、样品直射、

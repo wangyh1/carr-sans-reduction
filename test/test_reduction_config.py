@@ -35,7 +35,7 @@ def test_valid_minimal_config():
     assert config.normalization_mode == "monitor"
     assert config.auto_mask_beamstop is False
     assert config.subtract_dark_current is False
-    assert config.absolute_scale_method == "none"
+    assert config.apply_absolute_calibration is False
     assert config.sample_transmission is None
 
 
@@ -44,53 +44,12 @@ def test_numeric_values_and_choices_are_normalized():
         wavelength_angstrom=5,
         q_binning=" LOG ",
         normalization_mode=" Time ",
-        absolute_scale_method=" FACTOR ",
-        absolute_scale_factor=2,
     )
 
     assert config.wavelength_angstrom == 5.0
     assert isinstance(config.wavelength_angstrom, float)
     assert config.q_binning == "log"
     assert config.normalization_mode == "time"
-    assert config.absolute_scale_method == "factor"
-    assert config.absolute_scale_factor == 2.0
-
-
-def test_reference_curve_absolute_scale_parameters_are_normalized():
-    config = make_config(
-        absolute_scale_method=" REFERENCE_CURVE ",
-        absolute_scale_reference_file=" reference.dat ",
-        absolute_scale_q_min_inv_angstrom=0.05,
-        absolute_scale_q_max_inv_angstrom=0.15,
-    )
-
-    assert config.absolute_scale_method == "reference_curve"
-    assert config.absolute_scale_reference_file == "reference.dat"
-    assert config.absolute_scale_q_min_inv_angstrom == pytest.approx(0.05)
-    assert config.absolute_scale_q_max_inv_angstrom == pytest.approx(0.15)
-
-
-@pytest.mark.parametrize(
-    "overrides",
-    [
-        {"absolute_scale_method": "reference_curve"},
-        {
-            "absolute_scale_method": "reference_curve",
-            "absolute_scale_reference_file": "reference.dat",
-        },
-        {
-            "absolute_scale_method": "reference_curve",
-            "absolute_scale_reference_file": "reference.dat",
-            "absolute_scale_q_min_inv_angstrom": 0.15,
-            "absolute_scale_q_max_inv_angstrom": 0.05,
-        },
-    ],
-)
-def test_reference_curve_absolute_scale_requires_file_and_valid_q_window(
-        overrides,
-):
-    with pytest.raises(ValueError, match="absolute_scale"):
-        make_config(**overrides)
 
 
 def test_config_is_frozen():
@@ -209,7 +168,6 @@ def test_q_bin_count_must_be_at_least_two(invalid_value):
     [
         ("q_binning", "geometric"),
         ("normalization_mode", "proton_charge"),
-        ("absolute_scale_method", "water"),
     ],
 )
 def test_unknown_choice_is_rejected(field_name, invalid_value):
@@ -219,7 +177,7 @@ def test_unknown_choice_is_rejected(field_name, invalid_value):
 
 @pytest.mark.parametrize(
     "field_name",
-    ["q_binning", "normalization_mode", "absolute_scale_method"],
+    ["q_binning", "normalization_mode"],
 )
 def test_choice_fields_must_be_strings(field_name):
     with pytest.raises(TypeError, match=field_name):
@@ -236,6 +194,7 @@ def test_choice_fields_must_be_strings(field_name):
         "apply_transmission",
         "subtract_empty_cell",
         "apply_thickness",
+        "apply_absolute_calibration",
     ],
 )
 def test_correction_flags_must_be_booleans(field_name):
@@ -265,10 +224,6 @@ def test_solid_angle_correction_has_no_configuration_flag():
             "empty_cell_transmission",
         ),
         ({"apply_thickness": True}, "sample_thickness_mm"),
-        (
-            {"absolute_scale_method": "factor"},
-            "absolute_scale_factor",
-        ),
     ],
 )
 def test_enabled_corrections_require_their_scalar_parameters(
@@ -286,14 +241,41 @@ def test_consistent_correction_parameters_are_accepted():
         empty_cell_transmission=0.96,
         apply_thickness=True,
         sample_thickness_mm=1.0,
-        absolute_scale_method="factor",
-        absolute_scale_factor=2.5,
+        apply_absolute_calibration=True,
     )
 
     assert config.sample_transmission == 0.92
     assert config.empty_cell_transmission == 0.96
     assert config.sample_thickness_mm == 1.0
-    assert config.absolute_scale_factor == 2.5
+    assert config.apply_absolute_calibration is True
+
+
+@pytest.mark.parametrize(
+    ("overrides", "required_flag"),
+    [
+        (
+            {
+                "apply_absolute_calibration": True,
+                "apply_thickness": True,
+                "sample_thickness_mm": 1.0,
+            },
+            "apply_transmission",
+        ),
+        (
+            {
+                "apply_absolute_calibration": True,
+                "apply_transmission": True,
+                "sample_transmission": 0.9,
+            },
+            "apply_thickness",
+        ),
+    ],
+)
+def test_absolute_calibration_requires_transmission_and_thickness(
+        overrides, required_flag
+):
+    with pytest.raises(ValueError, match=required_flag):
+        make_config(**overrides)
 
 
 @pytest.mark.parametrize(
@@ -302,7 +284,6 @@ def test_consistent_correction_parameters_are_accepted():
         "sample_transmission",
         "empty_cell_transmission",
         "sample_thickness_mm",
-        "absolute_scale_factor",
     ],
 )
 @pytest.mark.parametrize("invalid_value", [0, -1, float("nan"), float("inf")])

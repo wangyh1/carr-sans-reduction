@@ -43,15 +43,11 @@ class ReductionConfig:
     apply_transmission: bool = False
     subtract_empty_cell: bool = False
     apply_thickness: bool = False
-    absolute_scale_method: str = "none"
+    apply_absolute_calibration: bool = False
 
     sample_transmission: Optional[float] = None
     empty_cell_transmission: Optional[float] = None
     sample_thickness_mm: Optional[float] = None
-    absolute_scale_factor: Optional[float] = None
-    absolute_scale_reference_file: Optional[str] = None
-    absolute_scale_q_min_inv_angstrom: Optional[float] = None
-    absolute_scale_q_max_inv_angstrom: Optional[float] = None
 
     _Q_BINNING_MODES: ClassVar[FrozenSet[str]] = frozenset({
         "linear",
@@ -62,11 +58,6 @@ class ReductionConfig:
         "time",
         "none",
     })
-    _ABSOLUTE_SCALE_METHODS: ClassVar[FrozenSet[str]] = frozenset({
-        "none",
-        "factor",
-        "reference_curve",
-    })
     _BOOLEAN_FIELDS: ClassVar[tuple] = (
         "auto_mask_beamstop",
         "subtract_blocked_beam",
@@ -75,6 +66,7 @@ class ReductionConfig:
         "apply_transmission",
         "subtract_empty_cell",
         "apply_thickness",
+        "apply_absolute_calibration",
     )
 
     def __post_init__(self) -> None:
@@ -114,12 +106,6 @@ class ReductionConfig:
             self.normalization_mode,
             self._NORMALIZATION_MODES,
         )
-        absolute_scale_method = self._as_choice(
-            "absolute_scale_method",
-            self.absolute_scale_method,
-            self._ABSOLUTE_SCALE_METHODS,
-        )
-
         for field_name in self._BOOLEAN_FIELDS:
             if not isinstance(getattr(self, field_name), bool):
                 raise TypeError(f"{field_name} must be a boolean.")
@@ -133,22 +119,6 @@ class ReductionConfig:
         sample_thickness = self._as_optional_positive_float(
             "sample_thickness_mm", self.sample_thickness_mm
         )
-        absolute_scale_factor = self._as_optional_positive_float(
-            "absolute_scale_factor", self.absolute_scale_factor
-        )
-        absolute_scale_reference_file = self._as_optional_non_empty_text(
-            "absolute_scale_reference_file",
-            self.absolute_scale_reference_file,
-        )
-        absolute_scale_q_min = self._as_optional_finite_float(
-            "absolute_scale_q_min_inv_angstrom",
-            self.absolute_scale_q_min_inv_angstrom,
-        )
-        absolute_scale_q_max = self._as_optional_finite_float(
-            "absolute_scale_q_max_inv_angstrom",
-            self.absolute_scale_q_max_inv_angstrom,
-        )
-
         for name, value in (
             ("wavelength_angstrom", wavelength),
             ("detector_distance_mm", detector_distance),
@@ -191,48 +161,15 @@ class ReductionConfig:
                 "sample_thickness_mm is required when apply_thickness is "
                 "enabled."
             )
-        if absolute_scale_method == "factor" and absolute_scale_factor is None:
+        if self.apply_absolute_calibration and not self.apply_transmission:
             raise ValueError(
-                "absolute_scale_factor is required when "
-                "absolute_scale_method is 'factor'."
+                "apply_transmission must be enabled when absolute "
+                "calibration is enabled."
             )
-        if absolute_scale_method == "reference_curve":
-            if absolute_scale_reference_file is None:
-                raise ValueError(
-                    "absolute_scale_reference_file is required when "
-                    "absolute_scale_method is 'reference_curve'."
-                )
-            if absolute_scale_q_min is None or absolute_scale_q_max is None:
-                raise ValueError(
-                    "absolute_scale_q_min_inv_angstrom and "
-                    "absolute_scale_q_max_inv_angstrom are required when "
-                    "absolute_scale_method is 'reference_curve'."
-                )
-            if absolute_scale_q_min <= 0:
-                raise ValueError(
-                    "absolute_scale_q_min_inv_angstrom must be greater than zero."
-                )
-            if absolute_scale_q_max <= absolute_scale_q_min:
-                raise ValueError(
-                    "absolute_scale_q_max_inv_angstrom must be greater than "
-                    "absolute_scale_q_min_inv_angstrom."
-                )
-        if absolute_scale_method != "factor" and absolute_scale_factor is not None:
+        if self.apply_absolute_calibration and not self.apply_thickness:
             raise ValueError(
-                "absolute_scale_factor may only be set when "
-                "absolute_scale_method is 'factor'."
-            )
-        if (
-            absolute_scale_method != "reference_curve"
-            and any(value is not None for value in (
-                absolute_scale_reference_file,
-                absolute_scale_q_min,
-                absolute_scale_q_max,
-            ))
-        ):
-            raise ValueError(
-                "absolute scale reference file and q bounds may only be set "
-                "when absolute_scale_method is 'reference_curve'."
+                "apply_thickness must be enabled when absolute calibration "
+                "is enabled."
             )
 
         normalized_values = {
@@ -247,14 +184,9 @@ class ReductionConfig:
             "q_bin_count": q_bin_count,
             "q_binning": q_binning,
             "normalization_mode": normalization_mode,
-            "absolute_scale_method": absolute_scale_method,
             "sample_transmission": sample_transmission,
             "empty_cell_transmission": empty_cell_transmission,
             "sample_thickness_mm": sample_thickness,
-            "absolute_scale_factor": absolute_scale_factor,
-            "absolute_scale_reference_file": absolute_scale_reference_file,
-            "absolute_scale_q_min_inv_angstrom": absolute_scale_q_min,
-            "absolute_scale_q_max_inv_angstrom": absolute_scale_q_max,
         }
         for field_name, value in normalized_values.items():
             object.__setattr__(self, field_name, value)

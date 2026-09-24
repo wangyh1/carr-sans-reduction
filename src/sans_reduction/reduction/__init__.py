@@ -1,12 +1,13 @@
 """Core configuration and algorithms for SANS reduction."""
 
-from .absolute_scale import (
+from .absolute_calibration import (
+    ABSOLUTE_CALIBRATION_METHOD,
     ABSOLUTE_INTENSITY_UNIT,
-    AbsoluteScaleReference,
-    AbsoluteScaleResult,
-    apply_absolute_scale_factor,
-    fit_reference_curve_scale,
-    load_absolute_scale_reference,
+    DEFAULT_ABSOLUTE_CALIBRATION_ROI_DILATION_ITERATIONS,
+    AbsoluteCalibrationResult,
+    ResolvedAbsoluteCalibration,
+    apply_absolute_calibration,
+    resolve_absolute_calibration,
 )
 
 from .beamstop_mask import (
@@ -50,9 +51,11 @@ from .radial_average import radial_average
 from .result import ReductionInputs, ReductionResult, ScanSnapshot
 
 __all__ = [
+    "ABSOLUTE_CALIBRATION_METHOD",
     "ABSOLUTE_INTENSITY_UNIT",
-    "AbsoluteScaleReference",
-    "AbsoluteScaleResult",
+    "DEFAULT_ABSOLUTE_CALIBRATION_ROI_DILATION_ITERATIONS",
+    "AbsoluteCalibrationResult",
+    "ResolvedAbsoluteCalibration",
     "BeamstopDetectionError",
     "BeamstopMaskResult",
     "MONITOR_REFERENCE_COUNTS",
@@ -73,17 +76,16 @@ __all__ = [
     "apply_thickness_correction",
     "apply_transmission_correction",
     "apply_solid_angle_correction",
-    "apply_absolute_scale_factor",
+    "apply_absolute_calibration",
     "calculate_q_map",
     "calculate_solid_angle_map",
     "compile_valid_pixel_mask",
     "create_q_bin_edges",
     "detect_beamstop_mask",
-    "fit_reference_curve_scale",
-    "load_absolute_scale_reference",
     "normalize_detector_data",
     "radial_average",
     "reduce_scan",
+    "resolve_absolute_calibration",
     "resolve_q_range",
     "subtract_empty_cell",
 ]

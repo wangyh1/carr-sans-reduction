@@ -26,7 +26,7 @@ from sans_reduction.reduction import (
 
 logger = logging.getLogger(__name__)
 
-REDUCTION_SNAPSHOT_FORMAT_VERSION = 10
+REDUCTION_SNAPSHOT_FORMAT_VERSION = 11
 _UTF8 = h5py.string_dtype(encoding="utf-8")
 
 
@@ -444,27 +444,35 @@ def _write_snapshot(
                 ),
             },
         )
-    if result.absolute_scale is not None:
+    if result.absolute_calibration is not None:
         _write_array(
             intermediate,
-            "absolute_scaled_intensity",
-            result.absolute_scale.intensity,
+            "absolute_calibrated_intensity",
+            result.absolute_calibration.intensity,
         )
-        intermediate["absolute_scaled_intensity"].attrs["unit"] = (
-            result.absolute_scale.intensity_unit
+        intermediate["absolute_calibrated_intensity"].attrs["unit"] = (
+            result.absolute_calibration.intensity_unit
         )
         _write_array(
             intermediate,
-            "absolute_scaled_variance",
-            result.absolute_scale.variance,
+            "absolute_calibrated_variance",
+            result.absolute_calibration.variance,
         )
-        intermediate["absolute_scaled_variance"].attrs["unit"] = (
-            f"{result.absolute_scale.intensity_unit}^2"
+        intermediate["absolute_calibrated_variance"].attrs["unit"] = (
+            f"{result.absolute_calibration.intensity_unit}^2"
+        )
+        _write_array(
+            intermediate,
+            "absolute_calibration_roi_mask",
+            result.absolute_calibration.calibration.roi_mask,
+        )
+        intermediate["absolute_calibration_roi_mask"].attrs["semantics"] = (
+            "true_is_integrated"
         )
         _write_json_dataset(
             intermediate,
-            "absolute_scale_json",
-            result.absolute_scale.to_metadata(),
+            "absolute_calibration_json",
+            result.absolute_calibration.to_metadata(),
         )
     _write_array(
         intermediate,

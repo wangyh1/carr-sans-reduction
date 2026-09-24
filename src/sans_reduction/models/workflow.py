@@ -1,7 +1,7 @@
 """Validated configuration models for batch reduction workflows."""
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 from numbers import Integral, Real
 from typing import Any, ClassVar, Optional, Union
@@ -173,6 +173,52 @@ class InstrumentConfig:
 
 
 @dataclass(frozen=True)
+class AbsoluteCalibrationConfig:
+    """Batch-level switch and ROI settings for absolute calibration."""
+
+    enabled: bool = False
+    threshold_ratio: float = 0.3
+    morphology_size: int = 2
+    smoothing_sigma_pixels: float = 0.5
+    roi_dilation_iterations: int = 2
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.enabled, bool):
+            raise TypeError("enabled must be a boolean.")
+        threshold = _as_positive_float(
+            "threshold_ratio",
+            self.threshold_ratio,
+        )
+        if threshold > 1:
+            raise ValueError(
+                "threshold_ratio must not exceed one."
+            )
+        smoothing = _as_finite_float(
+            "smoothing_sigma_pixels",
+            self.smoothing_sigma_pixels,
+        )
+        if smoothing < 0:
+            raise ValueError(
+                "smoothing_sigma_pixels must be non-negative."
+            )
+        object.__setattr__(self, "threshold_ratio", threshold)
+        object.__setattr__(
+            self,
+            "morphology_size",
+            _as_positive_integer("morphology_size", self.morphology_size),
+        )
+        object.__setattr__(self, "smoothing_sigma_pixels", smoothing)
+        object.__setattr__(
+            self,
+            "roi_dilation_iterations",
+            _as_non_negative_integer(
+                "roi_dilation_iterations",
+                self.roi_dilation_iterations,
+            ),
+        )
+
+
+@dataclass(frozen=True)
 class BatchConfig:
     """Reduction parameters shared by every measurement in one batch."""
 
@@ -189,16 +235,14 @@ class BatchConfig:
     apply_transmission: bool = False
     subtract_empty_cell: bool = False
     apply_thickness: bool = False
-    absolute_scale_method: str = "none"
-    absolute_scale_factor: Optional[float] = None
-    absolute_scale_reference_file: Optional[str] = None
-    absolute_scale_q_min_inv_angstrom: Optional[float] = None
-    absolute_scale_q_max_inv_angstrom: Optional[float] = None
+    absolute_calibration: AbsoluteCalibrationConfig = field(
+        default_factory=AbsoluteCalibrationConfig
+    )
     transmission_threshold_ratio: float = 0.3
     transmission_morphology_size: int = 2
     transmission_smoothing_sigma_pixels: float = 0.5
     transmission_roi_dilation_iterations: int = 0
-    schema_version: int = 1
+    schema_version: int = 2
 
     _NORMALIZATION_MODES: ClassVar[frozenset[str]] = frozenset({
         "monitor",
@@ -209,14 +253,8 @@ class BatchConfig:
         "linear",
         "log",
     })
-    _ABSOLUTE_SCALE_METHODS: ClassVar[frozenset[str]] = frozenset({
-        "none",
-        "factor",
-        "reference_curve",
-    })
-
     def __post_init__(self) -> None:
-        _validate_schema_version(self.schema_version)
+        _validate_schema_version(self.schema_version, expected=2)
         instrument_id = _as_instrument_id(self.instrument_id)
         normalization = _as_choice(
             "normalization_mode",
@@ -270,70 +308,25 @@ class BatchConfig:
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be a boolean.")
 
-        scale_method = _as_choice(
-            "absolute_scale_method",
-            self.absolute_scale_method,
-            self._ABSOLUTE_SCALE_METHODS,
-        )
-        scale_factor = _as_optional_positive_float(
-            "absolute_scale_factor",
-            self.absolute_scale_factor,
-        )
-        reference_file = _as_optional_non_empty_text(
-            "absolute_scale_reference_file",
-            self.absolute_scale_reference_file,
-        )
-        scale_q_min = _as_optional_finite_float(
-            "absolute_scale_q_min_inv_angstrom",
-            self.absolute_scale_q_min_inv_angstrom,
-        )
-        scale_q_max = _as_optional_finite_float(
-            "absolute_scale_q_max_inv_angstrom",
-            self.absolute_scale_q_max_inv_angstrom,
-        )
-        if scale_method == "factor" and scale_factor is None:
-            raise ValueError(
-                "absolute_scale_factor is required when "
-                "absolute_scale_method is 'factor'."
-            )
-        if scale_method == "reference_curve":
-            if reference_file is None:
-                raise ValueError(
-                    "absolute_scale_reference_file is required when "
-                    "absolute_scale_method is 'reference_curve'."
-                )
-            if scale_q_min is None or scale_q_max is None:
-                raise ValueError(
-                    "absolute_scale_q_min_inv_angstrom and "
-                    "absolute_scale_q_max_inv_angstrom are required when "
-                    "absolute_scale_method is 'reference_curve'."
-                )
-            if scale_q_min <= 0:
-                raise ValueError(
-                    "absolute_scale_q_min_inv_angstrom must be greater than zero."
-                )
-            if scale_q_max <= scale_q_min:
-                raise ValueError(
-                    "absolute_scale_q_max_inv_angstrom must be greater than "
-                    "absolute_scale_q_min_inv_angstrom."
-                )
-        if scale_method != "factor" and scale_factor is not None:
-            raise ValueError(
-                "absolute_scale_factor may only be set when "
-                "absolute_scale_method is 'factor'."
-            )
-        if (
-            scale_method != "reference_curve"
-            and any(value is not None for value in (
-                reference_file,
-                scale_q_min,
-                scale_q_max,
-            ))
+        if not isinstance(
+            self.absolute_calibration,
+            AbsoluteCalibrationConfig,
         ):
-            raise ValueError(
-                "absolute scale reference file and q bounds may only be set "
-                "when absolute_scale_method is 'reference_curve'."
+            raise TypeError(
+                "absolute_calibration must be an "
+                "AbsoluteCalibrationConfig."
             )
+        if self.absolute_calibration.enabled:
+            if not self.apply_transmission:
+                raise ValueError(
+                    "apply_transmission must be enabled when absolute "
+                    "calibration is enabled."
+                )
+            if not self.apply_thickness:
+                raise ValueError(
+                    "apply_thickness must be enabled when absolute "
+                    "calibration is enabled."
+                )
 
         threshold_ratio = _as_finite_float(
             "transmission_threshold_ratio",
@@ -366,19 +359,6 @@ class BatchConfig:
         object.__setattr__(self, "q_bin_count", q_bin_count)
         object.__setattr__(self, "q_min_inv_angstrom", q_min)
         object.__setattr__(self, "q_max_inv_angstrom", q_max)
-        object.__setattr__(self, "absolute_scale_method", scale_method)
-        object.__setattr__(self, "absolute_scale_factor", scale_factor)
-        object.__setattr__(self, "absolute_scale_reference_file", reference_file)
-        object.__setattr__(
-            self,
-            "absolute_scale_q_min_inv_angstrom",
-            scale_q_min,
-        )
-        object.__setattr__(
-            self,
-            "absolute_scale_q_max_inv_angstrom",
-            scale_q_max,
-        )
         object.__setattr__(
             self,
             "transmission_threshold_ratio",
@@ -416,17 +396,7 @@ class BatchConfig:
             "apply_transmission": self.apply_transmission,
             "subtract_empty_cell": self.subtract_empty_cell,
             "apply_thickness": self.apply_thickness,
-            "absolute_scale_method": self.absolute_scale_method,
-            "absolute_scale_factor": self.absolute_scale_factor,
-            "absolute_scale_reference_file": (
-                self.absolute_scale_reference_file
-            ),
-            "absolute_scale_q_min_inv_angstrom": (
-                self.absolute_scale_q_min_inv_angstrom
-            ),
-            "absolute_scale_q_max_inv_angstrom": (
-                self.absolute_scale_q_max_inv_angstrom
-            ),
+            "apply_absolute_calibration": self.absolute_calibration.enabled,
         }
 
 
@@ -467,20 +437,11 @@ class MeasurementInfo:
     sample_direct: tuple[ScanReference, ...]
     empty_cell_direct: tuple[ScanReference, ...]
     air_direct: tuple[ScanReference, ...]
+    air_direct_attenuator_transmission: Optional[float] = None
+    air_direct_attenuator_relative_standard_uncertainty: float = 0.0
 
     def __post_init__(self) -> None:
-        if not isinstance(self.sample_name, str) or not self.sample_name.strip():
-            raise ValueError("sample_name must be a non-empty string.")
-        sample_name = self.sample_name.strip()
-        if sample_name in {".", ".."} or any(
-            character in sample_name for character in '<>:"/\\|?*'
-        ):
-            raise ValueError(
-                "sample_name contains a character that is unsafe in an "
-                "output file name."
-            )
-        if any(ord(character) < 32 for character in sample_name):
-            raise ValueError("sample_name contains a control character.")
+        sample_name = _as_safe_output_name("sample_name", self.sample_name)
         object.__setattr__(self, "sample_name", sample_name)
         object.__setattr__(
             self,
@@ -502,6 +463,33 @@ class MeasurementInfo:
                 field_name,
                 _as_scan_references(field_name, getattr(self, field_name)),
             )
+        transmission = _as_optional_positive_float(
+            "air_direct_attenuator_transmission",
+            self.air_direct_attenuator_transmission,
+        )
+        if transmission is not None and transmission > 1:
+            raise ValueError(
+                "air_direct_attenuator_transmission must not exceed one."
+            )
+        relative_uncertainty = _as_finite_float(
+            "air_direct_attenuator_relative_standard_uncertainty",
+            self.air_direct_attenuator_relative_standard_uncertainty,
+        )
+        if relative_uncertainty < 0:
+            raise ValueError(
+                "air_direct_attenuator_relative_standard_uncertainty must "
+                "be non-negative."
+            )
+        object.__setattr__(
+            self,
+            "air_direct_attenuator_transmission",
+            transmission,
+        )
+        object.__setattr__(
+            self,
+            "air_direct_attenuator_relative_standard_uncertainty",
+            relative_uncertainty,
+        )
 
 
 @dataclass(frozen=True)
@@ -542,11 +530,11 @@ class SampleInfo:
         object.__setattr__(self, "measurements", measurements)
 
 
-def _validate_schema_version(value: Any) -> None:
+def _validate_schema_version(value: Any, *, expected: int = 1) -> None:
     if isinstance(value, bool) or not isinstance(value, Integral):
         raise TypeError("schema_version must be an integer.")
-    if int(value) != 1:
-        raise ValueError("schema_version must be 1.")
+    if int(value) != expected:
+        raise ValueError(f"schema_version must be {expected}.")
 
 
 def _as_instrument_id(value: Any) -> str:
@@ -697,7 +685,24 @@ def _as_optional_positive_float(
     return _as_positive_float(name, value)
 
 
+def _as_safe_output_name(name: str, value: Any) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{name} must be a non-empty string.")
+    result = value.strip()
+    if result in {".", ".."} or any(
+        character in result for character in '<>:"/\\|?*'
+    ):
+        raise ValueError(
+            f"{name} contains a character that is unsafe in an output "
+            "file name."
+        )
+    if any(ord(character) < 32 for character in result):
+        raise ValueError(f"{name} contains a control character.")
+    return result
+
+
 __all__ = [
+    "AbsoluteCalibrationConfig",
     "BatchConfig",
     "CARR_SANS_INSTRUMENT_ID",
     "ExperimentalConditions",

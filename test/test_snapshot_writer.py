@@ -18,6 +18,7 @@ from sans_reduction.reduction import (
     MaskRegion,
     ReductionConfig,
     ReductionInputs,
+    ResolvedAbsoluteCalibration,
     reduce_scan,
 )
 
@@ -42,6 +43,31 @@ def make_result(
         detector_data=np.arange(1, 17, dtype=np.int64).reshape(4, 4),
         processing_info={"parser": "ascii"},
     )
+    absolute_calibration = None
+    if absolute_factor is not None:
+        absolute_calibration = ResolvedAbsoluteCalibration(
+            scale_factor=absolute_factor,
+            measured_incident_intensity=1_000.0,
+            incident_intensity=1_000.0,
+            incident_intensity_standard_uncertainty=10.0,
+            relative_scale_uncertainty=0.01,
+            attenuator_transmission=1.0,
+            attenuator_relative_standard_uncertainty=0.0,
+            reference_solid_angle_sr=0.004,
+            direct_scan_id="air_direct",
+            direct_source_file="air_direct.txt",
+            normalization_mode="none",
+            normalization_reference_target=None,
+            normalization_reference_value=None,
+            normalization_scale_factor=1.0,
+            direct_raw_integral=1_000.0,
+            roi_mask=np.ones((4, 4), dtype=np.bool_),
+            threshold_ratio=0.3,
+            morphology_size=2,
+            smoothing_sigma_pixels=0.5,
+            roi_dilation_iterations=2,
+        )
+    apply_transmission = with_transmission or absolute_factor is not None
     config = ReductionConfig(
         wavelength_angstrom=6.0,
         detector_distance_mm=1_500.0,
@@ -50,18 +76,21 @@ def make_result(
         q_bin_count=2,
         q_binning="linear",
         normalization_mode="monitor",
-        apply_transmission=with_transmission,
+        apply_transmission=apply_transmission,
         subtract_empty_cell=with_empty_cell,
-        sample_transmission=(0.5 if with_transmission else None),
+        sample_transmission=(
+            0.5
+            if with_transmission
+            else (1.0 if absolute_factor is not None else None)
+        ),
         empty_cell_transmission=(
             0.8
-            if with_transmission and with_empty_cell
+            if apply_transmission and with_empty_cell
             else None
         ),
-        absolute_scale_method=(
-            "none" if absolute_factor is None else "factor"
-        ),
-        absolute_scale_factor=absolute_factor,
+        apply_thickness=absolute_factor is not None,
+        sample_thickness_mm=(1.0 if absolute_factor is not None else None),
+        apply_absolute_calibration=absolute_factor is not None,
     )
     empty_cell = None
     if with_empty_cell:
@@ -77,6 +106,7 @@ def make_result(
         ReductionInputs(scan, empty_cell_scattering=empty_cell),
         config,
         metadata={"operator": "tester"},
+        absolute_calibration=absolute_calibration,
     )
 
 
@@ -97,7 +127,7 @@ def read_json_dataset(archive, path):
     return json.loads(archive[path].asstr()[()])
 
 
-def test_snapshot_records_absolute_scaled_arrays_and_diagnostics(tmp_path):
+def test_snapshot_records_absolute_calibration_arrays_and_diagnostics(tmp_path):
     result = make_result(absolute_factor=2.5)
     raw_path, config_path = make_source_files(tmp_path)
     output_path = tmp_path / "absolute.h5"
@@ -111,19 +141,23 @@ def test_snapshot_records_absolute_scaled_arrays_and_diagnostics(tmp_path):
 
     with h5py.File(output_path, "r") as archive:
         np.testing.assert_allclose(
-            archive["intermediate/absolute_scaled_intensity"][:],
+            archive["intermediate/absolute_calibrated_intensity"][:],
             result.reduced_intensity,
         )
         np.testing.assert_allclose(
-            archive["intermediate/absolute_scaled_variance"][:],
+            archive["intermediate/absolute_calibrated_variance"][:],
             result.reduced_variance,
         )
         metadata = read_json_dataset(
             archive,
-            "intermediate/absolute_scale_json",
+            "intermediate/absolute_calibration_json",
         )
-        assert metadata["method"] == "factor"
+        assert metadata["method"] == "direct_beam_i0"
         assert metadata["scale_factor"] == pytest.approx(2.5)
+        np.testing.assert_array_equal(
+            archive["intermediate/absolute_calibration_roi_mask"][:],
+            np.ones((4, 4), dtype=np.bool_),
+        )
         assert archive["result"].attrs["intensity_unit"] == "1/cm"
 
 

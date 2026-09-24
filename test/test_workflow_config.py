@@ -45,11 +45,13 @@ def write_instrument(path, *, calibrations=None, extra=""):
 
 def write_batch(path, *, extra=""):
     path.write_text(
-        "schema_version: 1\n"
+        "schema_version: 2\n"
         "instrument_id: carr-sans-30m\n"
         "normalization_mode: none\n"
         "q_binning: linear\n"
         "q_bin_count: 2\n"
+        "absolute_calibration:\n"
+        "  enabled: false\n"
         f"{extra}",
         encoding="utf-8",
     )
@@ -71,6 +73,8 @@ def write_sample_info(path, *, extra=""):
         "    sample_direct: [sample_direct.txt]\n"
         "    empty_cell_direct: [empty_direct.txt]\n"
         "    air_direct: [air_direct.txt]\n"
+        "    air_direct_attenuator_transmission: 1.0\n"
+        "    air_direct_attenuator_relative_standard_uncertainty: 0.01\n"
         f"{extra}",
         encoding="utf-8",
     )
@@ -217,22 +221,85 @@ def test_resolved_geometry_uses_sample_header_and_instrument_calibration(
     assert config.sample_thickness_mm == pytest.approx(1.07)
 
 
-def test_batch_resolves_absolute_reference_relative_to_batch_file(tmp_path):
-    reference = tmp_path / "reference.dat"
-    reference.write_text("0.05 1\n0.10 0.5\n", encoding="utf-8")
-    batch = read_batch_config(write_batch(
-        tmp_path / "batch.yaml",
-        extra=(
-            "absolute_scale_method: reference_curve\n"
-            "absolute_scale_reference_file: reference.dat\n"
-            "absolute_scale_q_min_inv_angstrom: 0.05\n"
-            "absolute_scale_q_max_inv_angstrom: 0.10\n"
+def test_batch_reads_absolute_calibration_roi_settings(tmp_path):
+    path = write_batch(tmp_path / "batch.yaml")
+    text = path.read_text(encoding="utf-8").replace(
+        "absolute_calibration:\n  enabled: false\n",
+        (
+            "apply_transmission: true\n"
+            "apply_thickness: true\n"
+            "absolute_calibration:\n"
+            "  enabled: true\n"
+            "  threshold_ratio: 0.4\n"
+            "  morphology_size: 3\n"
+            "  smoothing_sigma_pixels: 0.75\n"
+            "  roi_dilation_iterations: 4\n"
         ),
-    ))
+    )
+    path.write_text(text, encoding="utf-8")
+    batch = read_batch_config(path)
 
-    assert batch.absolute_scale_reference_file == str(reference.resolve())
-    assert batch.absolute_scale_q_min_inv_angstrom == pytest.approx(0.05)
-    assert batch.absolute_scale_q_max_inv_angstrom == pytest.approx(0.10)
+    calibration = batch.absolute_calibration
+    assert calibration.enabled is True
+    assert calibration.threshold_ratio == pytest.approx(0.4)
+    assert calibration.morphology_size == 3
+    assert calibration.smoothing_sigma_pixels == pytest.approx(0.75)
+    assert calibration.roi_dilation_iterations == 4
+
+
+def test_batch_rejects_legacy_absolute_scale_fields(tmp_path):
+    path = write_batch(
+        tmp_path / "batch.yaml",
+        extra="absolute_scale_factor: 0.01\n",
+    )
+
+    with pytest.raises(ValueError, match="Unknown field"):
+        read_batch_config(path)
+
+
+@pytest.mark.parametrize(
+    ("missing_flag", "message"),
+    [
+        ("apply_transmission", "apply_transmission must be enabled"),
+        ("apply_thickness", "apply_thickness must be enabled"),
+    ],
+)
+def test_batch_absolute_calibration_requires_prerequisites(
+        tmp_path,
+        missing_flag,
+        message,
+):
+    path = write_batch(tmp_path / "batch.yaml")
+    text = path.read_text(encoding="utf-8").replace(
+        "absolute_calibration:\n  enabled: false\n",
+        (
+            "apply_transmission: true\n"
+            "apply_thickness: true\n"
+            "absolute_calibration:\n"
+            "  enabled: true\n"
+        ),
+    )
+    path.write_text(
+        text.replace(f"{missing_flag}: true", f"{missing_flag}: false"),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match=message):
+        read_batch_config(path)
+
+
+def test_batch_rejects_old_schema_version(tmp_path):
+    path = write_batch(tmp_path / "batch.yaml")
+    path.write_text(
+        path.read_text(encoding="utf-8").replace(
+            "schema_version: 2",
+            "schema_version: 1",
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="schema_version must be 2"):
+        read_batch_config(path)
 
 
 def test_missing_position_calibration_is_rejected(tmp_path):
@@ -317,5 +384,5 @@ def test_repository_workflow_examples_are_valid():
     absolute_batch = read_batch_config(
         repository / "config" / "batch_glassy_carbon_absolute.yaml"
     )
-    assert absolute_batch.absolute_scale_method == "reference_curve"
-    assert Path(absolute_batch.absolute_scale_reference_file).is_file()
+    assert absolute_batch.absolute_calibration.enabled is True
+    assert absolute_batch.absolute_calibration.roi_dilation_iterations == 2

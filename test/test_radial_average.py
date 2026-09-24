@@ -196,7 +196,7 @@ def test_metadata_is_extended_without_modifying_input():
     assert metadata == {"normalization": {"mode": "none"}}
     assert curve.metadata["normalization"]["mode"] == "none"
     assert curve.metadata["radial_average"]["mask_applied"] is False
-    assert curve.metadata["radial_average"]["absolute_scaled"] is False
+    assert curve.metadata["radial_average"]["absolute_calibrated"] is False
 
 
 def test_metadata_records_whether_input_corrections_were_applied():

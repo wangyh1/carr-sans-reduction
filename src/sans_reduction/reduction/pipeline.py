@@ -12,11 +12,9 @@ import numpy as np
 
 from sans_reduction.models import Scan
 
-from .absolute_scale import (
-    AbsoluteScaleResult,
-    apply_absolute_scale_factor,
-    fit_reference_curve_scale,
-    load_absolute_scale_reference,
+from .absolute_calibration import (
+    AbsoluteCalibrationResult,
+    ResolvedAbsoluteCalibration,
 )
 from .beamstop_mask import BeamstopMaskResult, detect_beamstop_mask
 from .config import ReductionConfig
@@ -47,7 +45,7 @@ logger = logging.getLogger(__name__)
 
 _BEIJING_TIMEZONE = timezone(timedelta(hours=8))
 
-SIMPLIFIED_PIPELINE_VERSION = 9
+SIMPLIFIED_PIPELINE_VERSION = 11
 
 _UNSUPPORTED_CORRECTION_FLAGS = (
     "subtract_blocked_beam",
@@ -61,6 +59,7 @@ def reduce_scan(
         config: ReductionConfig,
         *,
         metadata: Optional[Mapping[str, Any]] = None,
+        absolute_calibration: Optional[ResolvedAbsoluteCalibration] = None,
 ) -> ReductionResult:
     """Reduce sample scattering and return a complete immutable result.
 
@@ -79,12 +78,25 @@ def reduce_scan(
     millimetres.  The configured and automatic
     beamstop masks are combined before q-range
     resolution.  The final valid-pixel mask affects q coverage and radial
-    averaging without modifying detector arrays.  Absolute scaling is applied
-    last, either from a configured factor or by fitting a multiplicative
-    factor to a configured reference curve over an explicit q interval.
+    averaging without modifying detector arrays.  Absolute calibration is
+    applied last from the incident-beam measurement resolved by the workflow.
     """
 
     _validate_inputs(inputs, config, metadata)
+    if config.apply_absolute_calibration:
+        if not isinstance(
+            absolute_calibration,
+            ResolvedAbsoluteCalibration,
+        ):
+            raise TypeError(
+                "enabled absolute calibration requires a resolved "
+                "AbsoluteCalibration."
+            )
+    elif absolute_calibration is not None:
+        raise ValueError(
+            "absolute_calibration may only be supplied when "
+            "apply_absolute_calibration is enabled."
+        )
     _validate_reference_inputs(inputs, config)
     _reject_unsupported_corrections(config)
     scan = inputs.sample_scattering
@@ -309,56 +321,19 @@ def reduce_scan(
         config.q_binning,
         config.q_bin_count,
     )
-    absolute_scale_result = None
-    if config.absolute_scale_method == "reference_curve":
-        unscaled_curve = radial_average(
+    absolute_calibration_result = None
+    if config.apply_absolute_calibration:
+        absolute_calibration_result = absolute_calibration.apply(
             reduced_intensity,
             reduced_variance,
-            q_map,
-            q_bin_edges,
-            source_scan_id=scan.scan_id,
-            intensity_unit=output_intensity_unit,
-            valid_pixel_mask=valid_pixel_mask,
-            corrections_applied=True,
-            relative_scale_uncertainty=relative_scale_uncertainty,
-            scale_uncertainty_components=scale_uncertainty_components,
-            metadata=metadata,
-        )
-        reference = load_absolute_scale_reference(
-            config.absolute_scale_reference_file
-        )
-        scale_factor, fit_diagnostics = fit_reference_curve_scale(
-            unscaled_curve,
-            reference,
-            q_min_inv_angstrom=(
-                config.absolute_scale_q_min_inv_angstrom
-            ),
-            q_max_inv_angstrom=(
-                config.absolute_scale_q_max_inv_angstrom
-            ),
-        )
-        absolute_scale_result = apply_absolute_scale_factor(
-            reduced_intensity,
-            reduced_variance,
-            scale_factor=scale_factor,
-            input_intensity_unit=output_intensity_unit,
-            method="reference_curve",
-            reference=reference,
-            fit_diagnostics=fit_diagnostics,
-        )
-    elif config.absolute_scale_method == "factor":
-        absolute_scale_result = apply_absolute_scale_factor(
-            reduced_intensity,
-            reduced_variance,
-            scale_factor=config.absolute_scale_factor,
             input_intensity_unit=output_intensity_unit,
         )
 
-    if absolute_scale_result is not None:
-        scale_factor = absolute_scale_result.scale_factor
-        reduced_intensity = absolute_scale_result.intensity
-        reduced_variance = absolute_scale_result.variance
-        output_intensity_unit = absolute_scale_result.intensity_unit
+    if absolute_calibration_result is not None:
+        scale_factor = absolute_calibration_result.scale_factor
+        reduced_intensity = absolute_calibration_result.intensity
+        reduced_variance = absolute_calibration_result.variance
+        output_intensity_unit = absolute_calibration_result.intensity_unit
         if scale_uncertainty_components is not None:
             scale_uncertainty_components = {
                 name: (values * scale_factor, relative_uncertainty)
@@ -367,13 +342,13 @@ def reduce_scan(
             }
         relative_scale_uncertainty = float(math.hypot(
             relative_scale_uncertainty,
-            absolute_scale_result.relative_scale_uncertainty,
+            absolute_calibration_result.relative_scale_uncertainty,
         ))
         logger.debug(
-            "Absolute scaling completed: method=%s scale_factor=%.12g "
+            "Absolute calibration completed: method=%s scale_factor=%.12g "
             "intensity_unit=%s",
-            absolute_scale_result.method,
-            absolute_scale_result.scale_factor,
+            absolute_calibration_result.method,
+            absolute_calibration_result.scale_factor,
             output_intensity_unit,
         )
 
@@ -391,7 +366,7 @@ def reduce_scan(
             empty_cell_transmission_correction
         ),
         thickness_correction=thickness_correction,
-        absolute_scale_result=absolute_scale_result,
+        absolute_calibration_result=absolute_calibration_result,
         empty_cell_scan_id=(
             None
             if inputs.empty_cell_scattering is None
@@ -415,7 +390,7 @@ def reduce_scan(
         intensity_unit=output_intensity_unit,
         valid_pixel_mask=valid_pixel_mask,
         corrections_applied=True,
-        absolute_scaled=absolute_scale_result is not None,
+        absolute_calibrated=absolute_calibration_result is not None,
         relative_scale_uncertainty=relative_scale_uncertainty,
         scale_uncertainty_components=scale_uncertainty_components,
         metadata=result_metadata,
@@ -446,7 +421,7 @@ def reduce_scan(
             empty_cell_transmission_correction
         ),
         thickness_correction=thickness_correction,
-        absolute_scale=absolute_scale_result,
+        absolute_calibration=absolute_calibration_result,
         reduced_intensity=reduced_intensity,
         reduced_variance=reduced_variance,
         q_map=q_map,
@@ -629,7 +604,7 @@ def _build_metadata(
             TransmissionCorrectionResult
         ],
         thickness_correction: Optional[ThicknessCorrectionResult],
-        absolute_scale_result: Optional[AbsoluteScaleResult],
+        absolute_calibration_result: Optional[AbsoluteCalibrationResult],
         empty_cell_scan_id: Optional[str],
         q_range: ResolvedQRange,
         q_bin_edges: np.ndarray,
@@ -653,7 +628,7 @@ def _build_metadata(
         "detector_shape": list(scan.detector_shape),
         "mask_applied": bool(np.any(~valid_pixel_mask)),
         "corrections_applied": True,
-        "absolute_scaled": absolute_scale_result is not None,
+        "absolute_calibrated": absolute_calibration_result is not None,
     }
     result["reduction_config"] = asdict(config)
     result["normalization"] = {
@@ -838,18 +813,17 @@ def _build_metadata(
             else "divide_variance_by_sample_thickness_mm_squared"
         ),
     }
-    result["absolute_scale"] = (
+    result["absolute_calibration"] = (
         {
             "status": "not_requested",
-            "method": "none",
             "output_intensity_unit": (
                 solid_angle_correction.intensity_unit
                 if thickness_correction is None
                 else thickness_correction.intensity_unit
             ),
         }
-        if absolute_scale_result is None
-        else absolute_scale_result.to_metadata()
+        if absolute_calibration_result is None
+        else absolute_calibration_result.to_metadata()
     )
     result["reference_subtraction"] = {
         "empty_cell_is_background": True,

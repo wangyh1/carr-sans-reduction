@@ -13,6 +13,7 @@ from sans_reduction.reduction import (
     ReductionConfig,
     ReductionInputs,
     ReductionResult,
+    ResolvedAbsoluteCalibration,
     reduce_scan,
 )
 
@@ -51,6 +52,7 @@ def run_reduction(
         empty_cell=None,
         valid_pixel_mask=None,
         metadata=None,
+        absolute_calibration=None,
 ):
     return reduce_scan(
         ReductionInputs(
@@ -60,6 +62,32 @@ def run_reduction(
         ),
         config or make_config(),
         metadata=metadata,
+        absolute_calibration=absolute_calibration,
+    )
+
+
+def make_absolute_calibration(scale_factor=2.5):
+    return ResolvedAbsoluteCalibration(
+        scale_factor=scale_factor,
+        measured_incident_intensity=1_000.0,
+        incident_intensity=1_000.0,
+        incident_intensity_standard_uncertainty=10.0,
+        relative_scale_uncertainty=0.01,
+        attenuator_transmission=1.0,
+        attenuator_relative_standard_uncertainty=0.0,
+        reference_solid_angle_sr=0.004,
+        direct_scan_id="air_direct",
+        direct_source_file="air_direct.txt",
+        normalization_mode="none",
+        normalization_reference_target=None,
+        normalization_reference_value=None,
+        normalization_scale_factor=1.0,
+        direct_raw_integral=1_000.0,
+        roi_mask=np.ones((4, 4), dtype=np.bool_),
+        threshold_ratio=0.3,
+        morphology_size=2,
+        smoothing_sigma_pixels=0.5,
+        roi_dilation_iterations=2,
     )
 
 
@@ -248,7 +276,7 @@ def test_pipeline_records_resolved_provenance_and_config_snapshot():
         "detector_shape": [4, 4],
         "mask_applied": False,
         "corrections_applied": True,
-        "absolute_scaled": False,
+        "absolute_calibrated": False,
     }
     assert provenance["reduction_config"]["wavelength_angstrom"] == 5.0
     assert "apply_solid_angle" not in provenance["reduction_config"]
@@ -782,16 +810,26 @@ def test_pipeline_rejects_unimplemented_enabled_corrections(
         run_reduction(config=make_config(**config_overrides))
 
 
-def test_pipeline_applies_configured_absolute_scale_factor():
-    baseline = run_reduction()
-    scaled = run_reduction(config=make_config(
-        absolute_scale_method="factor",
-        absolute_scale_factor=2.5,
-    ))
+def test_pipeline_applies_resolved_absolute_calibration():
+    common = {
+        "apply_transmission": True,
+        "sample_transmission": 1.0,
+        "apply_thickness": True,
+        "sample_thickness_mm": 1.0,
+    }
+    baseline = run_reduction(config=make_config(**common))
+    calibration = make_absolute_calibration(2.5)
+    scaled = run_reduction(
+        config=make_config(
+            **common,
+            apply_absolute_calibration=True,
+        ),
+        absolute_calibration=calibration,
+    )
 
-    assert scaled.absolute_scale is not None
-    assert scaled.absolute_scale.method == "factor"
-    assert scaled.absolute_scale.scale_factor == pytest.approx(2.5)
+    assert scaled.absolute_calibration is not None
+    assert scaled.absolute_calibration.method == "direct_beam_i0"
+    assert scaled.absolute_calibration.scale_factor == pytest.approx(2.5)
     assert scaled.iq_curve.intensity_unit == "1/cm"
     np.testing.assert_allclose(
         scaled.reduced_intensity,
@@ -805,45 +843,19 @@ def test_pipeline_applies_configured_absolute_scale_factor():
         scaled.iq_curve.intensity,
         baseline.iq_curve.intensity * 2.5,
     )
-    np.testing.assert_allclose(
-        scaled.iq_curve.uncertainty,
-        baseline.iq_curve.uncertainty * 2.5,
+    assert np.all(
+        scaled.iq_curve.uncertainty
+        >= baseline.iq_curve.uncertainty * 2.5
     )
-    assert scaled.provenance["reduction_pipeline"]["absolute_scaled"] is True
-    assert scaled.provenance["absolute_scale"]["scale_factor"] == pytest.approx(2.5)
-    assert scaled.iq_curve.metadata["radial_average"]["absolute_scaled"] is True
-
-
-def test_pipeline_fits_and_applies_reference_curve_scale(tmp_path):
-    baseline = run_reduction()
-    reference_path = tmp_path / "reference.dat"
-    lines = []
-    for q, intensity in zip(
-        baseline.iq_curve.q,
-        baseline.iq_curve.intensity * 3.0,
-    ):
-        lines.append(
-            f"{q:.16g} {intensity:.16g} {intensity * 0.01:.16g} "
-            f"{intensity * 0.002:.16g} {intensity * 0.05:.16g} "
-            f"{intensity * 0.0513:.16g} {intensity * 0.1006:.16g}"
-        )
-    reference_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    scaled = run_reduction(config=make_config(
-        absolute_scale_method="reference_curve",
-        absolute_scale_reference_file=str(reference_path),
-        absolute_scale_q_min_inv_angstrom=float(baseline.iq_curve.q[0]),
-        absolute_scale_q_max_inv_angstrom=float(baseline.iq_curve.q[-1]),
-    ))
-
-    assert scaled.absolute_scale is not None
-    assert scaled.absolute_scale.method == "reference_curve"
-    assert scaled.absolute_scale.scale_factor == pytest.approx(3.0)
-    assert scaled.absolute_scale.fit_point_count == len(baseline.iq_curve)
-    np.testing.assert_allclose(
-        scaled.iq_curve.intensity,
-        baseline.iq_curve.intensity * 3.0,
-    )
-    assert scaled.provenance["absolute_scale"]["reference_sha256"]
+    assert scaled.provenance["reduction_pipeline"][
+        "absolute_calibrated"
+    ] is True
+    assert scaled.provenance["absolute_calibration"][
+        "scale_factor"
+    ] == pytest.approx(2.5)
+    assert scaled.iq_curve.metadata["radial_average"][
+        "absolute_calibrated"
+    ] is True
 
 
 @pytest.mark.parametrize(
