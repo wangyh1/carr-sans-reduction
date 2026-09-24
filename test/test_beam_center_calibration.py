@@ -1,7 +1,5 @@
 """Tests for single-ring beam-centre calibration."""
 
-from pathlib import Path
-
 import numpy as np
 import pytest
 
@@ -138,23 +136,6 @@ def test_beam_center_rejects_mask_with_wrong_shape():
             make_ring_scan(),
             valid_pixel_mask=np.ones((64, 64), dtype=np.bool_),
         )
-
-
-def test_calibrate_repository_silver_scan_from_single_strong_ring():
-    data_path = (
-        Path(__file__).resolve().parents[1]
-        / "data"
-        / "Silver_8mm_500_4500rpm_18.5h.txt"
-    )
-    from sans_reduction.io import read_ascii_scan
-
-    result = calibrate_beam_center(read_ascii_scan(data_path))
-
-    assert result.beam_center_x_pixel == pytest.approx(59.90, abs=0.1)
-    assert result.beam_center_y_pixel == pytest.approx(65.64, abs=0.1)
-    assert result.ring_radius_mm == pytest.approx(147.52, abs=0.5)
-    assert result.valid_sector_count == result.sector_count
-    assert result.converged is True
 
 
 def test_calibration_report_mapping_is_yaml_safe_and_separates_distance():

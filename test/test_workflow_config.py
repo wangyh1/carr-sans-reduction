@@ -381,8 +381,5 @@ def test_repository_workflow_examples_are_valid():
     assert instrument.instrument_id == batch.instrument_id
     assert batch.instrument_id == sample_info.instrument_id
 
-    absolute_batch = read_batch_config(
-        repository / "config" / "batch_glassy_carbon_absolute.yaml"
-    )
-    assert absolute_batch.absolute_calibration.enabled is True
-    assert absolute_batch.absolute_calibration.roi_dilation_iterations == 2
+    assert batch.absolute_calibration.enabled is True
+    assert batch.absolute_calibration.roi_dilation_iterations == 2

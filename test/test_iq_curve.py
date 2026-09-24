@@ -15,7 +15,7 @@ def make_curve(**overrides):
         "intensity": np.array([12.0, -0.5, 3.0]),
         "uncertainty": np.array([1.0, 0.2, 0.5]),
         "n_pixels": np.array([8, 12, 16]),
-        "metadata": {"absolute_scaled": False},
+        "metadata": {"absolute_calibrated": False},
     }
     values.update(overrides)
     return IqCurve(**values)
@@ -76,11 +76,11 @@ def test_arrays_are_copied_and_read_only():
 
 
 def test_metadata_is_copied_and_read_only_at_top_level():
-    metadata = {"absolute_scaled": False}
+    metadata = {"absolute_calibrated": False}
     curve = make_curve(metadata=metadata)
 
-    metadata["absolute_scaled"] = True
-    assert curve.metadata["absolute_scaled"] is False
+    metadata["absolute_calibrated"] = True
+    assert curve.metadata["absolute_calibrated"] is False
 
     with pytest.raises(TypeError):
         curve.metadata["new_key"] = "value"

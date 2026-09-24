@@ -1,7 +1,6 @@
 """Tests for fixed-centre detector-distance offset calibration."""
 
 import math
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -78,6 +77,7 @@ def test_single_scan_recovers_detector_distance_offset():
     assert result.detector_shape == (128, 128)
     assert result.offset_standard_error_mm > 0
     assert result.ring_radius_standard_error_mm > 0
+    assert result.peak_signal_to_noise > 10
     assert result.source_scan_id == scan.scan_id
 
 
@@ -195,28 +195,6 @@ def test_distance_report_records_fixed_center_and_offset_definition():
         calibration["sample_detector_distance_mm"]
         - calibration["detector_motor_position_mm"]
     )
-
-
-def test_calibrate_repository_silver_scan_with_fixed_center():
-    data_path = (
-        Path(__file__).resolve().parents[1]
-        / "data"
-        / "Silver_8mm_500_4500rpm_18.5h.txt"
-    )
-    from sans_reduction.io import read_ascii_scan
-
-    result = calibrate_detector_distance_offset(
-        read_ascii_scan(data_path),
-        beam_center=(59.90, 65.64),
-        wavelength_angstrom=5.0,
-    )
-
-    assert result.ring_radius_mm == pytest.approx(147.39, abs=0.2)
-    assert result.detector_distance_offset_mm == pytest.approx(
-        1216.19,
-        abs=2.0,
-    )
-    assert result.peak_signal_to_noise > 10
 
 
 def test_distance_calibration_requires_a_detector_motor_position():

@@ -35,6 +35,19 @@ def write_scan(
     return path
 
 
+def measurement_yaml(sample_name="GlassyCarbon", *, attenuator=1.0):
+    return (
+        f"  - sample_name: {sample_name}\n"
+        "    sample_thickness_mm: 2\n"
+        "    sample_scattering: [sample.txt]\n"
+        "    empty_cell_scattering: [empty.txt]\n"
+        "    sample_direct: [sample_direct.txt]\n"
+        "    empty_cell_direct: [empty_direct.txt]\n"
+        "    air_direct: [air_direct.txt]\n"
+        f"    air_direct_attenuator_transmission: {attenuator}\n"
+    )
+
+
 def make_workflow_files(
         tmp_path,
         *,
@@ -91,17 +104,7 @@ def make_workflow_files(
         encoding="utf-8",
     )
     if measurements is None:
-        measurements = (
-            "  - sample_name: GlassyCarbon\n"
-            "    sample_thickness_mm: 2\n"
-            "    sample_scattering: [sample.txt]\n"
-            "    empty_cell_scattering: [empty.txt]\n"
-            "    sample_direct: [sample_direct.txt]\n"
-            "    empty_cell_direct: [empty_direct.txt]\n"
-            "    air_direct: [air_direct.txt]\n"
-            "    air_direct_attenuator_transmission: 1.0\n"
-            "    air_direct_attenuator_relative_standard_uncertainty: 0.0\n"
-        )
+        measurements = measurement_yaml()
     sample_info_path = tmp_path / "sample_info.yaml"
     sample_info_path.write_text(
         "schema_version: 1\n"
@@ -221,15 +224,7 @@ def test_batch_reduce_reads_detector_position_from_header(tmp_path, capsys):
 
 
 def test_duplicate_generated_output_stems_are_rejected(tmp_path, capsys):
-    measurement = (
-        "  - sample_name: GlassyCarbon\n"
-        "    sample_thickness_mm: 2\n"
-        "    sample_scattering: [sample.txt]\n"
-        "    empty_cell_scattering: [empty.txt]\n"
-        "    sample_direct: [sample_direct.txt]\n"
-        "    empty_cell_direct: [empty_direct.txt]\n"
-        "    air_direct: [air_direct.txt]\n"
-    )
+    measurement = measurement_yaml()
     paths = make_workflow_files(
         tmp_path,
         measurements=measurement + measurement,
@@ -330,22 +325,8 @@ def test_batch_calibrates_each_measurement_from_its_air_direct(
         monkeypatch,
 ):
     measurements = (
-        "  - sample_name: SampleA\n"
-        "    sample_thickness_mm: 2\n"
-        "    sample_scattering: [sample.txt]\n"
-        "    empty_cell_scattering: [empty.txt]\n"
-        "    sample_direct: [sample_direct.txt]\n"
-        "    empty_cell_direct: [empty_direct.txt]\n"
-        "    air_direct: [air_direct.txt]\n"
-        "    air_direct_attenuator_transmission: 1.0\n"
-        "  - sample_name: SampleB\n"
-        "    sample_thickness_mm: 2\n"
-        "    sample_scattering: [sample.txt]\n"
-        "    empty_cell_scattering: [empty.txt]\n"
-        "    sample_direct: [sample_direct.txt]\n"
-        "    empty_cell_direct: [empty_direct.txt]\n"
-        "    air_direct: [air_direct.txt]\n"
-        "    air_direct_attenuator_transmission: 0.5\n"
+        measurement_yaml("SampleA")
+        + measurement_yaml("SampleB", attenuator=0.5)
     )
     paths = make_workflow_files(tmp_path, measurements=measurements)
     enable_absolute_calibration(paths[1])
