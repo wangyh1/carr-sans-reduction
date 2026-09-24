@@ -17,6 +17,8 @@ output/
 # Experimental data
 data/
 
-# Experiment-specific sample information
-config/GlassyCarbon2605.yaml
-config/SilverBehenate2605.yaml
+# Only keep reusable configuration templates under version control
+config/*
+!config/batch.yaml
+!config/sample_info_example.yaml
+!config/carr-sans-30m.yaml
