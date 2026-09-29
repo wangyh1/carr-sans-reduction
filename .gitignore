@@ -6,9 +6,11 @@ __pycache__/
 
 # IDE
 .idea/
+.vscode/
 
 # Local AI handoff notes
 .agents/
+.dsh/
 
 # Logs
 logs/
@@ -16,9 +18,10 @@ logs/
 
 # Generated files
 output/
-
-# Experimental data
+reference/
 data/
+docs/diagrams
+release/
 
 # Only keep reusable configuration templates under version control
 config/*
