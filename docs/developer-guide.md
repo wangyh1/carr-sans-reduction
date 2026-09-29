@@ -25,6 +25,7 @@ I0，再按对应样探距求乘法因子。I0 ROI 与透射率 ROI 分别配置
 ```text
 src/sans_reduction/
 ├── cli.py
+├── interactive.py
 ├── logging_config.py
 ├── calibration/
 │   ├── beam_center.py
@@ -425,6 +426,8 @@ sans-reduce reduce `
 
 样品信息模板中的 `example_*.txt` 是占位路径，使用前须替换为实际扫描。
 诊断子命令也接收相同三份 YAML，并使用 `--measurement-index` 选择测量。
+无参数且标准输入为交互终端时，CLI 进入操作菜单；冻结的 Windows 发行版
+以 `.exe` 所在目录解析菜单输入的相对路径，带参数调用仍使用原有解析规则。
 
 CLI 从样品名、样品光阑直径、波长和样品散射头中的探测器电机位置计算
 两个路径：

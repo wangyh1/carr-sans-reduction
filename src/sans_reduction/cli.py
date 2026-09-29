@@ -914,8 +914,21 @@ def _build_batch_cli_metadata(
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """Run one CLI command and return a process exit code."""
 
-    parser = build_parser()
     command_arguments = list(sys.argv[1:] if argv is None else argv)
+    if not command_arguments and sys.stdin.isatty():
+        from sans_reduction.interactive import run_interactive
+
+        application_directory = (
+            Path(sys.executable).resolve().parent
+            if getattr(sys, "frozen", False)
+            else Path.cwd()
+        )
+        return run_interactive(
+            main,
+            application_directory=application_directory,
+        )
+
+    parser = build_parser()
     args = parser.parse_args(command_arguments)
     args.command_line = ["sans-reduce", *command_arguments]
 

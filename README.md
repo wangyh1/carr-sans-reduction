@@ -31,6 +31,9 @@ sans-reduce reduce `
   --sample-info config/my_measurements.yaml
 ```
 
+在交互终端中不带参数运行 `sans-reduce`，或双击 Windows 单文件夹发行版的
+`sans-reduce.exe`，会打开操作菜单；原有带参数命令保持不变。
+
 模板中的 `example_*.txt` 是占位路径，不能直接用于规约。扫描相对路径以样品信息 YAML 所在目录为基准；整数扫描号会按 `<编号>.txt` 解析。三份配置的 `instrument_id` 必须一致。
 
 当前 `batch.yaml` 开启绝对标定，因此每条测量必须提供 `air_direct` 和 `air_direct_attenuator_transmission`。未使用衰减片时明确填 `1.0`；使用衰减片时填实测透过率。绝对标定还要求透射率校正与厚度归一化开启。具体公式及不确定度范围见[开发者指南](docs/developer-guide.md#45-直射束-i0-绝对标定)。
