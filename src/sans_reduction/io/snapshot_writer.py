@@ -4,7 +4,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, is_dataclass
 from datetime import datetime
 import hashlib
-from importlib.metadata import PackageNotFoundError, version
 import json
 import logging
 import os
@@ -16,6 +15,7 @@ from typing import Any, Optional, Union
 import h5py
 import numpy as np
 
+from sans_reduction import __version__
 from sans_reduction.reduction import (
     MaskDefinition,
     ReductionResult,
@@ -792,10 +792,9 @@ def _validate_destination(path: Path, overwrite: bool) -> None:
 
 
 def _package_version() -> str:
-    try:
-        return version("carr-sans-reduction")
-    except PackageNotFoundError:
-        return "0.0.0+unknown"
+    """Report the single package version published by the top level."""
+
+    return __version__
 
 
 __all__ = [
