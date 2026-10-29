@@ -6,7 +6,7 @@ import h5py
 import numpy as np
 import pytest
 
-import sans_reduction.cli as cli_module
+import sans_reduction.app.batch as batch_module
 from sans_reduction.cli import build_parser, main
 
 
@@ -331,13 +331,13 @@ def test_batch_calibrates_each_measurement_from_its_air_direct(
     paths = make_workflow_files(tmp_path, measurements=measurements)
     enable_absolute_calibration(paths[1])
     factors = []
-    original_reduce_scan = cli_module.reduce_scan
+    original_reduce_scan = batch_module.reduce_scan
 
     def recording_reduce_scan(inputs, config, **kwargs):
         factors.append(kwargs["absolute_calibration"].scale_factor)
         return original_reduce_scan(inputs, config, **kwargs)
 
-    monkeypatch.setattr(cli_module, "reduce_scan", recording_reduce_scan)
+    monkeypatch.setattr(batch_module, "reduce_scan", recording_reduce_scan)
 
     assert main(workflow_arguments(paths, tmp_path / "output")) == 0
     assert len(factors) == 2
