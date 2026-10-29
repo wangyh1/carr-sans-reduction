@@ -219,9 +219,27 @@ def test_solid_angle_correction_has_no_configuration_flag():
             {
                 "apply_transmission": True,
                 "sample_transmission": 0.9,
+            },
+            "sample_transmission_relative_uncertainty",
+        ),
+        (
+            {
+                "apply_transmission": True,
+                "sample_transmission": 0.9,
+                "sample_transmission_relative_uncertainty": 0.01,
                 "subtract_empty_cell": True,
             },
             "empty_cell_transmission",
+        ),
+        (
+            {
+                "apply_transmission": True,
+                "sample_transmission": 0.9,
+                "sample_transmission_relative_uncertainty": 0.01,
+                "subtract_empty_cell": True,
+                "empty_cell_transmission": 0.95,
+            },
+            "empty_cell_transmission_relative_uncertainty",
         ),
         ({"apply_thickness": True}, "sample_thickness_mm"),
     ],
@@ -233,19 +251,62 @@ def test_enabled_corrections_require_their_scalar_parameters(
         make_config(**overrides)
 
 
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"sample_transmission_relative_uncertainty": 0.01},
+        {"empty_cell_transmission_relative_uncertainty": 0.01},
+        {
+            "apply_transmission": True,
+            "sample_transmission": 0.9,
+            "sample_transmission_relative_uncertainty": 0.01,
+            "empty_cell_transmission_relative_uncertainty": 0.02,
+        },
+    ],
+)
+def test_transmission_uncertainties_require_their_correction(overrides):
+    with pytest.raises(
+        ValueError,
+        match=(
+            "transmission relative uncertainties require apply_transmission|"
+            "subtract_empty_cell is disabled"
+        ),
+    ):
+        make_config(**overrides)
+
+
+@pytest.mark.parametrize(
+    "field_name",
+    [
+        "sample_transmission_relative_uncertainty",
+        "empty_cell_transmission_relative_uncertainty",
+    ],
+)
+@pytest.mark.parametrize("invalid_value", [-0.1, float("nan"), float("inf")])
+def test_transmission_uncertainties_must_be_non_negative_and_finite(
+        field_name, invalid_value
+):
+    with pytest.raises(ValueError, match=field_name):
+        make_config(**{field_name: invalid_value})
+
+
 def test_consistent_correction_parameters_are_accepted():
     config = make_config(
         apply_transmission=True,
         sample_transmission=0.92,
+        sample_transmission_relative_uncertainty=0.02,
         subtract_empty_cell=True,
         empty_cell_transmission=0.96,
+        empty_cell_transmission_relative_uncertainty=0.03,
         apply_thickness=True,
         sample_thickness_mm=1.0,
         apply_absolute_calibration=True,
     )
 
     assert config.sample_transmission == 0.92
+    assert config.sample_transmission_relative_uncertainty == 0.02
     assert config.empty_cell_transmission == 0.96
+    assert config.empty_cell_transmission_relative_uncertainty == 0.03
     assert config.sample_thickness_mm == 1.0
     assert config.apply_absolute_calibration is True
 
@@ -266,6 +327,7 @@ def test_consistent_correction_parameters_are_accepted():
                 "apply_absolute_calibration": True,
                 "apply_transmission": True,
                 "sample_transmission": 0.9,
+                "sample_transmission_relative_uncertainty": 0.01,
             },
             "apply_thickness",
         ),
@@ -298,6 +360,7 @@ def test_transmission_greater_than_one_is_preserved():
     config = make_config(
         apply_transmission=True,
         sample_transmission=1.01,
+        sample_transmission_relative_uncertainty=0.005,
     )
 
     assert config.sample_transmission == 1.01

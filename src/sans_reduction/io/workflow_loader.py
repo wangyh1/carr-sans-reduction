@@ -291,6 +291,8 @@ def resolve_workflow_reduction_config(
         sample_thickness_mm: Real,
         sample_transmission: Optional[Real] = None,
         empty_cell_transmission: Optional[Real] = None,
+        sample_transmission_relative_uncertainty: Optional[Real] = None,
+        empty_cell_transmission_relative_uncertainty: Optional[Real] = None,
 ) -> ReductionConfig:
     """Resolve one reduction config from the three-level workflow."""
 
@@ -319,6 +321,12 @@ def resolve_workflow_reduction_config(
         "pixel_size_y_mm": instrument.pixel_size_y_mm,
         "sample_transmission": sample_transmission,
         "empty_cell_transmission": empty_cell_transmission,
+        "sample_transmission_relative_uncertainty": (
+            sample_transmission_relative_uncertainty
+        ),
+        "empty_cell_transmission_relative_uncertainty": (
+            empty_cell_transmission_relative_uncertainty
+        ),
         "sample_thickness_mm": sample_thickness_mm,
     })
     try:

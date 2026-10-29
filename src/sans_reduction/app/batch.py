@@ -314,6 +314,23 @@ class BatchRunner:
             conditions = (
                 context.sample_info.experimental_conditions
             )
+            shares_direct_reference = batch.absolute_calibration.enabled
+            sample_transmission_uncertainty = None
+            empty_cell_transmission_uncertainty = None
+            if sample_transmission_result is not None:
+                sample_transmission_uncertainty = (
+                    sample_transmission_result
+                    .independent_relative_uncertainty(
+                        shared_direct_reference=shares_direct_reference,
+                    )
+                )
+            if empty_cell_transmission_result is not None:
+                empty_cell_transmission_uncertainty = (
+                    empty_cell_transmission_result
+                    .independent_relative_uncertainty(
+                        shared_direct_reference=shares_direct_reference,
+                    )
+                )
             config = resolve_workflow_reduction_config(
                 instrument=instrument,
                 batch=batch,
@@ -329,6 +346,12 @@ class BatchRunner:
                     None
                     if empty_cell_transmission_result is None
                     else empty_cell_transmission_result.transmission
+                ),
+                sample_transmission_relative_uncertainty=(
+                    sample_transmission_uncertainty
+                ),
+                empty_cell_transmission_relative_uncertainty=(
+                    empty_cell_transmission_uncertainty
                 ),
             )
             absolute_calibration = None
@@ -352,6 +375,9 @@ class BatchRunner:
                     attenuator_relative_standard_uncertainty=(
                         measurement
                         .air_direct_attenuator_relative_standard_uncertainty
+                    ),
+                    transmission_reference_is_shared=(
+                        shares_direct_reference
                     ),
                     normalization_mode=batch.normalization_mode,
                     valid_pixel_mask=valid_pixel_mask,

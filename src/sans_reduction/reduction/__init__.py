@@ -33,6 +33,7 @@ from .solid_angle_correction import (
 from .transmission_correction import (
     TransmissionCorrectionResult,
     apply_transmission_correction,
+    calculate_exit_path_exponent_map,
 )
 from .thickness_correction import (
     ThicknessCorrectionResult,
@@ -77,6 +78,7 @@ __all__ = [
     "apply_transmission_correction",
     "apply_solid_angle_correction",
     "apply_absolute_calibration",
+    "calculate_exit_path_exponent_map",
     "calculate_q_map",
     "calculate_solid_angle_map",
     "compile_valid_pixel_mask",

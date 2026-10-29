@@ -23,13 +23,24 @@ DEFAULT_ABSOLUTE_CALIBRATION_ROI_DILATION_ITERATIONS = 2
 
 @dataclass(frozen=True, eq=False)
 class ResolvedAbsoluteCalibration:
-    """A measured incident-beam calibration ready for one reduction."""
+    """A measured incident-beam calibration ready for one reduction.
+
+    ``statistical_relative_uncertainty`` describes the incident-beam
+    measurement itself: detector Poisson counts, the monitor normalization
+    term when applicable, and the configured attenuator transmission
+    uncertainty.  ``relative_scale_uncertainty`` is the effective relative
+    uncertainty of the scale factor that the reduction propagates.  When
+    ``reference_is_shared_with_transmission`` is true, the direct-beam
+    counting and monitor terms cancel against the transmission denominators,
+    so only the attenuator uncertainty remains effective.
+    """
 
     scale_factor: float
     measured_incident_intensity: float
     incident_intensity: float
     incident_intensity_standard_uncertainty: float
     relative_scale_uncertainty: float
+    statistical_relative_uncertainty: float
     attenuator_transmission: float
     attenuator_relative_standard_uncertainty: float
     reference_solid_angle_sr: float
@@ -45,6 +56,7 @@ class ResolvedAbsoluteCalibration:
     morphology_size: int
     smoothing_sigma_pixels: float
     roi_dilation_iterations: int
+    reference_is_shared_with_transmission: bool = False
     method: str = ABSOLUTE_CALIBRATION_METHOD
 
     def __post_init__(self) -> None:
@@ -64,6 +76,7 @@ class ResolvedAbsoluteCalibration:
         for name in (
             "incident_intensity_standard_uncertainty",
             "relative_scale_uncertainty",
+            "statistical_relative_uncertainty",
             "attenuator_relative_standard_uncertainty",
             "smoothing_sigma_pixels",
         ):
@@ -160,13 +173,33 @@ class ResolvedAbsoluteCalibration:
             )
         if not math.isclose(
             self.incident_intensity_standard_uncertainty,
-            self.incident_intensity * self.relative_scale_uncertainty,
+            self.incident_intensity * self.statistical_relative_uncertainty,
             rel_tol=1e-12,
             abs_tol=1e-15,
         ):
             raise ValueError(
                 "incident_intensity_standard_uncertainty must equal "
-                "incident_intensity times relative_scale_uncertainty."
+                "incident_intensity times statistical_relative_uncertainty."
+            )
+        if not isinstance(self.reference_is_shared_with_transmission, bool):
+            raise TypeError(
+                "reference_is_shared_with_transmission must be a boolean."
+            )
+        expected_scale_uncertainty = (
+            self.attenuator_relative_standard_uncertainty
+            if self.reference_is_shared_with_transmission
+            else self.statistical_relative_uncertainty
+        )
+        if not math.isclose(
+            self.relative_scale_uncertainty,
+            expected_scale_uncertainty,
+            rel_tol=1e-12,
+            abs_tol=1e-15,
+        ):
+            raise ValueError(
+                "relative_scale_uncertainty must equal the attenuator "
+                "uncertainty for a shared transmission reference and the "
+                "statistical uncertainty otherwise."
             )
 
     @property
@@ -188,6 +221,12 @@ class ResolvedAbsoluteCalibration:
             ),
             "scale_factor": self.scale_factor,
             "relative_scale_uncertainty": self.relative_scale_uncertainty,
+            "statistical_relative_uncertainty": (
+                self.statistical_relative_uncertainty
+            ),
+            "reference_is_shared_with_transmission": (
+                self.reference_is_shared_with_transmission
+            ),
             "measured_incident_intensity": (
                 self.measured_incident_intensity
             ),
@@ -230,8 +269,11 @@ class ResolvedAbsoluteCalibration:
             "uncertainty_scope": (
                 "incident-beam detector Poisson counts, monitor Poisson "
                 "normalization when applicable, and configured attenuator "
-                "transmission uncertainty; geometry, thickness, ROI selection, "
-                "and sample-transmission uncertainty are not included"
+                "transmission uncertainty; the effective "
+                "relative_scale_uncertainty omits the direct-beam counting "
+                "and monitor terms when the transmission measurements share "
+                "this reference; geometry, thickness, ROI selection, and "
+                "sample-transmission uncertainty are not included"
             ),
         }
 
@@ -329,6 +371,7 @@ def resolve_absolute_calibration(
         pixel_size_y_mm: Real,
         attenuator_transmission: Real,
         attenuator_relative_standard_uncertainty: Real = 0.0,
+        transmission_reference_is_shared: bool = False,
         normalization_mode: str = "monitor",
         valid_pixel_mask: Optional[np.ndarray] = None,
         threshold_ratio: Real = DEFAULT_TRANSMISSION_THRESHOLD_RATIO,
@@ -346,6 +389,13 @@ def resolve_absolute_calibration(
     is applied with an independently configured ROI dilation.  The direct scan
     is supplied as both operands only to reuse that validated integration; its
     ratio and ratio uncertainty are intentionally ignored.
+
+    ``transmission_reference_is_shared`` declares that the sample and
+    empty-cell transmissions are measured against this same direct-beam scan.
+    The direct-beam counting and monitor variances then cancel in the final
+    intensity, so only the attenuator uncertainty remains effective in
+    ``relative_scale_uncertainty``.  The full incident-beam uncertainty stays
+    available as ``statistical_relative_uncertainty``.
     """
 
     distance = _as_positive_float(
@@ -354,6 +404,10 @@ def resolve_absolute_calibration(
     )
     pixel_x = _as_positive_float("pixel_size_x_mm", pixel_size_x_mm)
     pixel_y = _as_positive_float("pixel_size_y_mm", pixel_size_y_mm)
+    if not isinstance(transmission_reference_is_shared, bool):
+        raise TypeError(
+            "transmission_reference_is_shared must be a boolean."
+        )
     attenuator = _as_positive_float(
         "attenuator_transmission",
         attenuator_transmission,
@@ -390,6 +444,11 @@ def resolve_absolute_calibration(
         + monitor_relative_uncertainty ** 2
         + attenuator_uncertainty ** 2
     )
+    effective_scale_uncertainty = (
+        attenuator_uncertainty
+        if transmission_reference_is_shared
+        else relative_uncertainty
+    )
     reference_solid_angle = pixel_x * pixel_y / distance ** 2
     scale_factor = 10.0 / (incident_i0 * reference_solid_angle)
 
@@ -400,7 +459,8 @@ def resolve_absolute_calibration(
         incident_intensity_standard_uncertainty=(
             incident_i0 * relative_uncertainty
         ),
-        relative_scale_uncertainty=relative_uncertainty,
+        relative_scale_uncertainty=effective_scale_uncertainty,
+        statistical_relative_uncertainty=relative_uncertainty,
         attenuator_transmission=attenuator,
         attenuator_relative_standard_uncertainty=attenuator_uncertainty,
         reference_solid_angle_sr=reference_solid_angle,
@@ -418,6 +478,9 @@ def resolve_absolute_calibration(
         morphology_size=integration.morphology_size,
         smoothing_sigma_pixels=integration.smoothing_sigma_pixels,
         roi_dilation_iterations=integration.roi_dilation_iterations,
+        reference_is_shared_with_transmission=(
+            transmission_reference_is_shared
+        ),
     )
 
 

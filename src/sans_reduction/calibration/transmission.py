@@ -255,6 +255,30 @@ class TransmissionResult:
 
         return int(np.count_nonzero(self.roi_mask))
 
+    def independent_relative_uncertainty(
+            self,
+            *,
+            shared_direct_reference: bool,
+    ) -> float:
+        """Return the relative uncertainty left by a shared direct beam.
+
+        The transmission ratio ``T = (S/M_s) / (D/M_d)`` contains the
+        direct-beam ROI integral ``D`` and its monitor ``M_d``.  When the
+        absolute calibration uses that same direct-beam measurement, both
+        terms cancel against the incident intensity, so only the
+        transmitted-beam counting term and its monitor remain.  With an
+        independent reference the full statistical uncertainty is returned.
+        """
+
+        if not isinstance(shared_direct_reference, bool):
+            raise TypeError("shared_direct_reference must be a boolean.")
+        if not shared_direct_reference:
+            return self.relative_statistical_uncertainty
+        variance = 1.0 / self.transmitted_raw_integral
+        if self.normalization_mode == "monitor":
+            variance += 1.0 / self.transmitted_reference_value
+        return math.sqrt(variance)
+
     def to_mapping(self) -> dict:
         """Return a stable, YAML-safe transmission calculation report."""
 

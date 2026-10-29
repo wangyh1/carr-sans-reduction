@@ -194,19 +194,34 @@ V_relative = V_normalized * C_relative²
 ### 4.3 透射率矫正
 
 [`apply_transmission_correction()`](../src/sans_reduction/reduction/transmission_correction.py)
-作用于已经完成相对立体角修正的二维数据：
+作用于已经完成相对立体角修正的二维数据。平板样品的散射出射程比入射程长
+`sec(2θ)` 倍，取入射与出射路径的平均，逐像元指数为
 
 ```text
-I_corrected = I_relative / T
-V_corrected = V_relative / T²
+sec(2θ) = sqrt(L² + x² + y²) / L
+a(x,y)  = [1 + sec(2θ)] / 2
+I_corrected = I_relative / T^{a(x,y)}
+V_corrected = V_relative / T^{2a(x,y)}
 ```
 
-启用 `apply_transmission` 时必须提供正且有限的 `sample_transmission`。
-如果还启用 `subtract_empty_cell`，也必须提供
-`empty_cell_transmission`；样品和空 Cell 分别使用各自的标量，矫正后
-才相减。当前 `ReductionConfig` 没有透射率不确定度字段，因此 `T` 被视为
-精确量。monitor 的相对尺度不确定度在乘以 `1/T` 后保持不变，径向平均
-使用矫正后的样品和空 Cell 强度分别传播。
+`a` 在束轴上等于 1，在最远像元处随样探距变化：0.5 m 约 1.026、4 m 约
+1.002、12 m 约 1.000。指数图由
+[`calculate_exit_path_exponent_map()`](../src/sans_reduction/reduction/transmission_correction.py)
+从同一平板几何生成，样品与空 Cell 共用（两者电机位置必须相同）。
+`TransmissionCorrectionResult` 保存只读 `exponent_map`、轴上因子
+`correction_factor = 1/T`，以及逐像元因子的
+`correction_factor_min`/`correction_factor_max`。
+
+启用 `apply_transmission` 时必须提供正且有限的 `sample_transmission` 及其
+相对标准不确定度 `sample_transmission_relative_uncertainty`；同时启用
+`subtract_empty_cell` 时，还必须提供 `empty_cell_transmission` 与
+`empty_cell_transmission_relative_uncertainty`。样品和空 Cell 分别使用
+各自的标量，矫正后才相减。
+
+透射率不确定度是独立于其他修正的那一部分（见 4.5 的共享直射束判定），
+它不进入逐像元方差，因为逐像元缩放是确定性的；该值在径向平均时作为相关
+尺度项传播：无空 Cell 扣除时与样品 monitor 项按平方和合并，有空 Cell
+扣除时样品和空 Cell 各占一个独立分量。
 
 ### 4.4 厚度归一化
 
@@ -251,10 +266,26 @@ Var_pixel_absolute = C(L)² × Var_pixel_before_absolute
 输入与因子，`AbsoluteCalibrationResult` 保存应用后的二维强度和方差。
 快照的 `absolute_calibration_json` 与 `absolute_calibration_roi_mask` 可供复核。
 
-I0 的相对尺度标准不确定度包括直射束 ROI 泊松计数、monitor 泊松项
-（monitor 归一化时）及配置的衰减片透过率不确定度，并作为共享尺度项进入
-一维 `Sigma I(Q)`。样品透射率统计不确定度及其与 I0 共用直射束的协方差、
-样品厚度、像素几何和 ROI 选择的系统不确定度尚未纳入该列。
+I0 的统计相对不确定度（`statistical_relative_uncertainty`）包括直射束 ROI
+泊松计数、monitor 泊松项（monitor 归一化时）及配置的衰减片透过率不确定度。
+当样品与空 Cell 透射率以同一 `air_direct` 为分母时（批量 CLI 的固定做法），
+直射束的计数项与 monitor 项在 `(1/T) · (1/I0)` 中相消：把 `T = (S/M_s)/(D/M_d)`
+与 `I0 ∝ D/T_att` 代入后，`D` 与 `M_d` 同时从分子和分母消失。加入出射程
+角度项后指数为 `a`，该相消降为一阶近似，残余因子为 `(D/M_d)^{a-1}`；
+`a-1 = (sec2θ-1)/2` 在最远端 0.5 m 约 2.6%，乘以直射束约 0.9% 的相对
+不确定度后残余不超过 0.03%，仍可忽略。此时只有衰减片不确定度仍然有效，
+`relative_scale_uncertainty` 因此等于衰减片不确定度，
+`reference_is_shared_with_transmission` 记录该判定。
+`resolve_absolute_calibration()` 的 `transmission_reference_is_shared`
+参数控制这一行为，默认 `False`（保守，按完整统计不确定度传播）。
+
+`TransmissionResult.independent_relative_uncertainty()` 给出上述判定下透射率
+保留的相对不确定度：共享直射束时为 `1/S + 1/M_s`（`S` 为透射束 ROI 原始
+计数，`M_s` 为其 monitor），否则返回完整统计不确定度。批量 CLI 按
+`absolute_calibration.enabled` 决定是否共享，并把结果写入
+`ReductionConfig`。
+
+样品厚度、像素几何与 ROI 选择的系统不确定度仍未纳入 `Sigma I(Q)`。
 
 SRM3600 仅用于离线核查，不参与标定因子的计算或主规约流程。
 
@@ -273,8 +304,14 @@ q-map 使用波长、样品到探测器距离、像素尺寸和束流中心计�
 
 - bin 内 q 的算术平均；
 - bin 内最终校正强度的算术平均；
-- 独立像素方差及共享 monitor、I0 尺度项得到的 `Sigma I(Q)`；
+- 独立像素方差及共享尺度项得到的 `Sigma I(Q)`；
 - 参与像素数。
+
+共享尺度项按来源独立传播：`sample_scattering`、`empty_cell_scattering`
+（monitor 分母）、可选 `sample_transmission`、可选 `empty_cell_transmission`，
+以及绝对标定因子。每一项按"该来源的 bin 内平均信号 × 相对不确定度"计入
+方差，名称与相对不确定度写在 `radial_average.scale_uncertainty_components`
+中。
 
 空 bin 从最终 `IqCurve` 删除。尚无 q-resolution 模型，因此不生成 `Sigma Q`。
 

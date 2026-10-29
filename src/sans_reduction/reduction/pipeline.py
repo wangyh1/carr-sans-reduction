@@ -34,6 +34,7 @@ from .solid_angle_correction import (
 from .transmission_correction import (
     TransmissionCorrectionResult,
     apply_transmission_correction,
+    calculate_exit_path_exponent_map,
 )
 from .thickness_correction import (
     ThicknessCorrectionResult,
@@ -45,7 +46,7 @@ logger = logging.getLogger(__name__)
 
 _BEIJING_TIMEZONE = timezone(timedelta(hours=8))
 
-SIMPLIFIED_PIPELINE_VERSION = 11
+SIMPLIFIED_PIPELINE_VERSION = 12
 
 _UNSUPPORTED_CORRECTION_FLAGS = (
     "subtract_blocked_beam",
@@ -73,13 +74,19 @@ def reduce_scan(
     normalized sample and empty-cell data.  Each pixel is scaled by the
     ratio of the on-axis reference solid angle to its own solid angle, so
     intensity units are preserved.  Transmission correction is then
-    optionally applied to each scan before empty-cell subtraction.  Optional
-    sample-thickness normalization is applied after subtraction and uses
-    millimetres.  The configured and automatic
-    beamstop masks are combined before q-range
-    resolution.  The final valid-pixel mask affects q coverage and radial
-    averaging without modifying detector arrays.  Absolute calibration is
-    applied last from the incident-beam measurement resolved by the workflow.
+    optionally applied to each scan before empty-cell subtraction, scaling
+    every pixel by ``T**-exponent`` with the flat-sample exit-path exponent
+    ``(1 + sec(2theta)) / 2``.  Each
+    transmission carries a relative standard uncertainty that is propagated
+    at bin level: as one independent correlated component per scan when an
+    empty cell is subtracted, and combined with the monitor term otherwise.
+    Optional sample-thickness normalization is applied after subtraction and
+    uses millimetres.  The configured and automatic beamstop masks are
+    combined before q-range resolution.  The final valid-pixel mask affects
+    q coverage and radial averaging without modifying detector arrays.
+    Absolute calibration is applied last from the incident-beam measurement
+    resolved by the workflow, adding its effective scale uncertainty as a
+    further correlated component.
     """
 
     _validate_inputs(inputs, config, metadata)
@@ -151,19 +158,30 @@ def reduce_scan(
     transmission_correction = None
     working_sample_intensity = solid_angle_correction.intensity
     working_sample_variance = solid_angle_correction.variance
+    exit_path_exponents = calculate_exit_path_exponent_map(
+        scan.detector_shape,
+        config,
+    )
     if config.apply_transmission:
         transmission_correction = apply_transmission_correction(
             working_sample_intensity,
             working_sample_variance,
             transmission=config.sample_transmission,
+            exponent_map=exit_path_exponents,
+            relative_scale_uncertainty=(
+                config.sample_transmission_relative_uncertainty
+            ),
         )
         working_sample_intensity = transmission_correction.intensity
         working_sample_variance = transmission_correction.variance
         logger.debug(
             "Sample transmission correction completed: "
-            "transmission=%.12g correction_factor=%.12g",
+            "transmission=%.12g correction_factor=%.12g "
+            "correction_factor_min=%.12g correction_factor_max=%.12g",
             transmission_correction.transmission,
             transmission_correction.correction_factor,
+            transmission_correction.correction_factor_min,
+            transmission_correction.correction_factor_max,
         )
 
     empty_cell_normalization = None
@@ -175,6 +193,11 @@ def reduce_scan(
     relative_scale_uncertainty = (
         normalized.relative_scale_uncertainty
     )
+    if transmission_correction is not None:
+        relative_scale_uncertainty = float(math.hypot(
+            relative_scale_uncertainty,
+            transmission_correction.relative_scale_uncertainty,
+        ))
     if config.subtract_empty_cell:
         empty_cell_scan = inputs.empty_cell_scattering
         empty_cell_counts = _as_poisson_counts(
@@ -208,6 +231,10 @@ def reduce_scan(
                     working_empty_cell_intensity,
                     working_empty_cell_variance,
                     transmission=config.empty_cell_transmission,
+                    exponent_map=exit_path_exponents,
+                    relative_scale_uncertainty=(
+                        config.empty_cell_transmission_relative_uncertainty
+                    ),
                 )
             )
             working_empty_cell_intensity = (
@@ -243,6 +270,17 @@ def reduce_scan(
                 empty_cell_normalization.relative_scale_uncertainty,
             ),
         }
+        if transmission_correction is not None:
+            scale_uncertainty_components["sample_transmission"] = (
+                working_sample_intensity,
+                transmission_correction.relative_scale_uncertainty,
+            )
+        if empty_cell_transmission_correction is not None:
+            scale_uncertainty_components["empty_cell_transmission"] = (
+                -working_empty_cell_intensity,
+                empty_cell_transmission_correction
+                .relative_scale_uncertainty,
+            )
         logger.debug(
             "Empty-cell subtraction completed: sample=%s empty_cell=%s "
             "sample_scale=%.12g empty_cell_scale=%.12g",
@@ -754,10 +792,28 @@ def _build_metadata(
             "application_order": (
                 "per_scan_before_optional_empty_cell_subtraction"
             ),
+            "exponent_model": (
+                "flat_sample_perpendicular_beam_(1_plus_sec_2theta)_over_2"
+            ),
+            "exponent_min": float(
+                np.min(transmission_correction.exponent_map)
+            ),
+            "exponent_max": float(
+                np.max(transmission_correction.exponent_map)
+            ),
             "sample": {
                 "transmission": transmission_correction.transmission,
                 "correction_factor": (
                     transmission_correction.correction_factor
+                ),
+                "correction_factor_min": (
+                    transmission_correction.correction_factor_min
+                ),
+                "correction_factor_max": (
+                    transmission_correction.correction_factor_max
+                ),
+                "relative_scale_uncertainty": (
+                    transmission_correction.relative_scale_uncertainty
                 ),
             },
             "empty_cell": (
@@ -770,14 +826,26 @@ def _build_metadata(
                     "correction_factor": (
                         empty_cell_transmission_correction.correction_factor
                     ),
+                    "correction_factor_min": (
+                        empty_cell_transmission_correction
+                        .correction_factor_min
+                    ),
+                    "correction_factor_max": (
+                        empty_cell_transmission_correction
+                        .correction_factor_max
+                    ),
+                    "relative_scale_uncertainty": (
+                        empty_cell_transmission_correction
+                        .relative_scale_uncertainty
+                    ),
                 }
             ),
             "pixel_variance_model": (
-                "divide_independent_pixel_variance_by_"
-                "transmission_squared"
+                "divide_independent_pixel_variance_by_the_squared_"
+                "per_pixel_correction_factor"
             ),
             "transmission_uncertainty_model": (
-                "configured_values_treated_as_exact"
+                "independent_part_propagated_as_correlated_scale_component"
             ),
         }
     result["thickness_correction"] = {

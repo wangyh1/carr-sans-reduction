@@ -86,6 +86,61 @@ def test_monitor_normalization_uses_one_shared_direct_beam_roi():
     )
 
 
+def test_shared_direct_reference_removes_beam_terms_from_uncertainty():
+    direct, transmitted = make_beam_pair()
+
+    result = calculate_transmission(
+        direct,
+        transmitted,
+        normalization_mode="monitor",
+        morphology_size=1,
+    )
+
+    expected_independent = math.sqrt(
+        1.0 / result.transmitted_raw_integral
+        + 1.0 / 1000.0
+    )
+    independent = result.independent_relative_uncertainty(
+        shared_direct_reference=True
+    )
+
+    assert independent == pytest.approx(expected_independent)
+    assert independent < result.relative_statistical_uncertainty
+    assert result.independent_relative_uncertainty(
+        shared_direct_reference=False
+    ) == pytest.approx(result.relative_statistical_uncertainty)
+
+
+def test_independent_uncertainty_omits_monitor_term_for_time_mode():
+    direct, transmitted = make_beam_pair()
+
+    result = calculate_transmission(
+        direct,
+        transmitted,
+        normalization_mode="time",
+        morphology_size=1,
+    )
+
+    assert result.independent_relative_uncertainty(
+        shared_direct_reference=True
+    ) == pytest.approx(math.sqrt(1.0 / result.transmitted_raw_integral))
+
+
+def test_independent_uncertainty_requires_a_boolean_flag():
+    direct, transmitted = make_beam_pair()
+    result = calculate_transmission(
+        direct,
+        transmitted,
+        normalization_mode="monitor",
+        morphology_size=1,
+    )
+
+    with pytest.raises(TypeError, match="shared_direct_reference"):
+        result.independent_relative_uncertainty(
+            shared_direct_reference="yes"
+        )
+
+
 def test_time_and_none_modes_apply_the_selected_scalar_normalization():
     direct, transmitted = make_beam_pair()
 

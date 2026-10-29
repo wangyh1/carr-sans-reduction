@@ -14,6 +14,7 @@ from sans_reduction.reduction import (
     ReductionInputs,
     ReductionResult,
     ResolvedAbsoluteCalibration,
+    calculate_exit_path_exponent_map,
     reduce_scan,
 )
 
@@ -73,6 +74,7 @@ def make_absolute_calibration(scale_factor=2.5):
         incident_intensity=1_000.0,
         incident_intensity_standard_uncertainty=10.0,
         relative_scale_uncertainty=0.01,
+        statistical_relative_uncertainty=0.01,
         attenuator_transmission=1.0,
         attenuator_relative_standard_uncertainty=0.0,
         reference_solid_angle_sr=0.004,
@@ -141,6 +143,16 @@ def bin_mean_variance(result, values):
     return sums[nonempty] / counts[nonempty] ** 2
 
 
+def transmission_factors(result, transmission):
+    """Return the per-pixel ``T**-exponent`` factors of one transmission."""
+
+    exponents = calculate_exit_path_exponent_map(
+        result.q_map.shape,
+        result.config,
+    )
+    return transmission ** -exponents
+
+
 def test_reduce_scan_returns_complete_result_and_curve():
     result = run_reduction()
     curve = result.iq_curve
@@ -207,36 +219,91 @@ def test_pipeline_applies_sample_transmission_and_propagates_variance():
         config=make_config(
             apply_transmission=True,
             sample_transmission=0.5,
+            sample_transmission_relative_uncertainty=0.0,
         )
     )
 
     assert result.transmission_correction is not None
     assert result.transmission_correction.transmission == 0.5
     assert result.transmission_correction.correction_factor == 2.0
+    assert result.transmission_correction.relative_scale_uncertainty == 0.0
     assert result.empty_cell_transmission_correction is None
     factor = result.solid_angle_correction.relative_correction_factor
-    np.testing.assert_allclose(result.reduced_intensity, 20.0 * factor)
-    np.testing.assert_allclose(result.reduced_variance, 40.0 * factor ** 2)
+    t_factor = transmission_factors(result, 0.5)
+    expected_intensity = 10.0 * factor * t_factor
+    expected_variance = 10.0 * factor ** 2 * t_factor ** 2
+    np.testing.assert_allclose(result.reduced_intensity, expected_intensity)
+    np.testing.assert_allclose(result.reduced_variance, expected_variance)
     np.testing.assert_allclose(
         result.iq_curve.intensity,
-        bin_mean(result, 20.0 * factor),
+        bin_mean(result, expected_intensity),
     )
     np.testing.assert_allclose(
         result.iq_curve.uncertainty,
-        np.sqrt(bin_mean_variance(result, 40.0 * factor ** 2)),
+        np.sqrt(bin_mean_variance(result, expected_variance)),
     )
     provenance = result.provenance["transmission_correction"]
-    assert provenance["sample"] == {
-        "transmission": 0.5,
-        "correction_factor": 2.0,
-    }
+    sample_provenance = provenance["sample"]
+    assert sample_provenance["transmission"] == 0.5
+    assert sample_provenance["correction_factor"] == 2.0
+    assert sample_provenance["relative_scale_uncertainty"] == 0.0
+    assert sample_provenance["correction_factor_min"] > 2.0
+    assert (
+        sample_provenance["correction_factor_max"]
+        > sample_provenance["correction_factor_min"]
+    )
     assert provenance["empty_cell"] is None
+    assert provenance["exponent_model"] == (
+        "flat_sample_perpendicular_beam_(1_plus_sec_2theta)_over_2"
+    )
+    assert 1.0 <= provenance["exponent_min"] < 1.001
+    assert provenance["exponent_max"] > provenance["exponent_min"]
     assert provenance["transmission_uncertainty_model"] == (
-        "configured_values_treated_as_exact"
+        "independent_part_propagated_as_correlated_scale_component"
     )
     assert result.provenance["reduction_pipeline"][
         "corrections_applied"
     ] is True
+
+
+def test_sample_transmission_uncertainty_combines_with_monitor_term():
+    scan = make_scan()
+    result = run_reduction(
+        config=make_config(
+            normalization_mode="monitor",
+            apply_transmission=True,
+            sample_transmission=0.5,
+            sample_transmission_relative_uncertainty=0.05,
+        )
+    )
+    curve = result.iq_curve
+
+    scale_factor = 1_000_000 / scan.monitor_counts
+    factor = result.solid_angle_correction.relative_correction_factor
+    t_factor = transmission_factors(result, 0.5)
+    corrected_intensity = 10.0 * scale_factor * factor * t_factor
+    corrected_variance = (
+        10.0 * scale_factor ** 2 * factor ** 2 * t_factor ** 2
+    )
+    expected_statistical_variance = bin_mean_variance(
+        result,
+        corrected_variance,
+    )
+    combined_scale_uncertainty = float(np.hypot(
+        1.0 / np.sqrt(scan.monitor_counts),
+        0.05,
+    ))
+    expected_scale_variance = (
+        bin_mean(result, corrected_intensity) * combined_scale_uncertainty
+    ) ** 2
+
+    np.testing.assert_allclose(
+        curve.uncertainty,
+        np.sqrt(expected_statistical_variance + expected_scale_variance),
+    )
+    assert result.provenance["transmission_correction"]["sample"][
+        "relative_scale_uncertainty"
+    ] == 0.05
 
 
 def test_monitor_uncertainty_combines_pixel_and_shared_scale_terms():
@@ -546,38 +613,53 @@ def test_pipeline_corrects_each_scan_before_empty_cell_subtraction():
         config=make_config(
             apply_transmission=True,
             sample_transmission=0.5,
+            sample_transmission_relative_uncertainty=0.0,
             subtract_empty_cell=True,
             empty_cell_transmission=0.75,
+            empty_cell_transmission_relative_uncertainty=0.0,
         ),
     )
 
     assert result.transmission_correction is not None
     assert result.empty_cell_transmission_correction is not None
     factor = result.solid_angle_correction.relative_correction_factor
+    sample_t = transmission_factors(result, 0.5)
+    empty_t = transmission_factors(result, 0.75)
+    sample_intensity = 10.0 * factor * sample_t
+    empty_intensity = 3.0 * factor * empty_t
     np.testing.assert_allclose(
         result.transmission_correction.intensity,
-        20.0 * factor,
+        sample_intensity,
     )
     np.testing.assert_allclose(
         result.empty_cell_transmission_correction.intensity,
-        4.0 * factor,
+        empty_intensity,
     )
-    np.testing.assert_allclose(result.reduced_intensity, 16.0 * factor)
+    np.testing.assert_allclose(
+        result.reduced_intensity,
+        sample_intensity - empty_intensity,
+    )
     np.testing.assert_allclose(
         result.reduced_variance,
-        (
-            10.0 / 0.5 ** 2 + 3.0 / 0.75 ** 2
-        ) * factor ** 2,
+        10.0 * factor ** 2 * sample_t ** 2
+        + 3.0 * factor ** 2 * empty_t ** 2,
     )
     np.testing.assert_allclose(
         result.iq_curve.intensity,
-        bin_mean(result, 16.0 * factor),
+        bin_mean(result, sample_intensity - empty_intensity),
     )
     assert result.provenance["transmission_correction"][
         "empty_cell"
     ] == {
         "transmission": 0.75,
         "correction_factor": 1.0 / 0.75,
+        "correction_factor_min": (
+            result.empty_cell_transmission_correction.correction_factor_min
+        ),
+        "correction_factor_max": (
+            result.empty_cell_transmission_correction.correction_factor_max
+        ),
+        "relative_scale_uncertainty": 0.0,
     }
     assert result.provenance["reference_subtraction"]["operation"] == (
         "transmission_corrected_sample_minus_"
@@ -656,22 +738,27 @@ def test_transmission_corrected_monitor_uncertainties_use_scaled_components():
             normalization_mode="monitor",
             apply_transmission=True,
             sample_transmission=0.5,
+            sample_transmission_relative_uncertainty=0.0,
             subtract_empty_cell=True,
             empty_cell_transmission=0.8,
+            empty_cell_transmission_relative_uncertainty=0.0,
         ),
     )
     curve = result.iq_curve
 
     factor = result.solid_angle_correction.relative_correction_factor
-    sample_component = 40.0 * factor
-    empty_component = 20.0 * factor
+    sample_transmission = transmission_factors(result, 0.5)
+    empty_transmission = transmission_factors(result, 0.8)
+    sample_component = 20.0 * factor * sample_transmission
+    empty_component = 16.0 * factor * empty_transmission
     expected_intensity = bin_mean(
         result,
         sample_component - empty_component,
     )
     expected_statistical_variance = bin_mean_variance(
         result,
-        (160.0 + 100.0) * factor ** 2,
+        40.0 * factor ** 2 * sample_transmission ** 2
+        + 64.0 * factor ** 2 * empty_transmission ** 2,
     )
     expected_scale_variance = (
         (bin_mean(result, sample_component) / np.sqrt(500_000)) ** 2
@@ -685,6 +772,76 @@ def test_transmission_corrected_monitor_uncertainties_use_scaled_components():
             + expected_scale_variance
         ),
     )
+
+
+def test_transmission_and_monitor_uncertainties_form_four_components():
+    sample = make_scan(
+        detector_data=np.full((4, 4), 10, dtype=np.int64),
+        monitor_counts=500_000,
+    )
+    empty_cell = make_scan(
+        scan_id="empty",
+        detector_data=np.full((4, 4), 4, dtype=np.int64),
+        monitor_counts=250_000,
+    )
+
+    result = run_reduction(
+        scan=sample,
+        empty_cell=empty_cell,
+        config=make_config(
+            normalization_mode="monitor",
+            apply_transmission=True,
+            sample_transmission=0.5,
+            sample_transmission_relative_uncertainty=0.03,
+            subtract_empty_cell=True,
+            empty_cell_transmission=0.8,
+            empty_cell_transmission_relative_uncertainty=0.06,
+        ),
+    )
+    curve = result.iq_curve
+
+    factor = result.solid_angle_correction.relative_correction_factor
+    sample_transmission = transmission_factors(result, 0.5)
+    empty_transmission = transmission_factors(result, 0.8)
+    sample_component = 20.0 * factor * sample_transmission
+    empty_component = 16.0 * factor * empty_transmission
+    expected_statistical_variance = bin_mean_variance(
+        result,
+        40.0 * factor ** 2 * sample_transmission ** 2
+        + 64.0 * factor ** 2 * empty_transmission ** 2,
+    )
+    expected_scale_variance = (
+        bin_mean(result, sample_component) ** 2
+        * (1.0 / 500_000 + 0.03 ** 2)
+        + bin_mean(result, empty_component) ** 2
+        * (1.0 / 250_000 + 0.06 ** 2)
+    )
+    np.testing.assert_allclose(
+        curve.intensity,
+        bin_mean(result, sample_component - empty_component),
+    )
+    np.testing.assert_allclose(
+        curve.uncertainty,
+        np.sqrt(
+            expected_statistical_variance
+            + expected_scale_variance
+        ),
+    )
+    components = curve.metadata["radial_average"][
+        "scale_uncertainty_components"
+    ]
+    assert set(components) == {
+        "sample_scattering",
+        "empty_cell_scattering",
+        "sample_transmission",
+        "empty_cell_transmission",
+    }
+    assert components["sample_transmission"][
+        "relative_scale_uncertainty"
+    ] == 0.03
+    assert components["empty_cell_transmission"][
+        "relative_scale_uncertainty"
+    ] == 0.06
 
 
 def test_empty_cell_scans_use_their_own_count_times():
@@ -814,6 +971,7 @@ def test_pipeline_applies_resolved_absolute_calibration():
     common = {
         "apply_transmission": True,
         "sample_transmission": 1.0,
+        "sample_transmission_relative_uncertainty": 0.0,
         "apply_thickness": True,
         "sample_thickness_mm": 1.0,
     }

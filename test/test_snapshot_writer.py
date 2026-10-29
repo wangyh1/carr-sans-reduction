@@ -51,6 +51,7 @@ def make_result(
             incident_intensity=1_000.0,
             incident_intensity_standard_uncertainty=10.0,
             relative_scale_uncertainty=0.01,
+            statistical_relative_uncertainty=0.01,
             attenuator_transmission=1.0,
             attenuator_relative_standard_uncertainty=0.0,
             reference_solid_angle_sr=0.004,
@@ -87,6 +88,12 @@ def make_result(
             0.8
             if apply_transmission and with_empty_cell
             else None
+        ),
+        sample_transmission_relative_uncertainty=(
+            0.0 if apply_transmission else None
+        ),
+        empty_cell_transmission_relative_uncertainty=(
+            0.0 if apply_transmission and with_empty_cell else None
         ),
         apply_thickness=absolute_factor is not None,
         sample_thickness_mm=(1.0 if absolute_factor is not None else None),

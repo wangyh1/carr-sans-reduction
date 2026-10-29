@@ -26,7 +26,7 @@ from sans_reduction.reduction import (
 
 logger = logging.getLogger(__name__)
 
-REDUCTION_SNAPSHOT_FORMAT_VERSION = 11
+REDUCTION_SNAPSHOT_FORMAT_VERSION = 12
 _UTF8 = h5py.string_dtype(encoding="utf-8")
 
 
@@ -319,8 +319,29 @@ def _write_snapshot(
                 "correction_factor": (
                     result.transmission_correction.correction_factor
                 ),
+                "correction_factor_min": (
+                    result.transmission_correction.correction_factor_min
+                ),
+                "correction_factor_max": (
+                    result.transmission_correction.correction_factor_max
+                ),
+                "exponent_model": (
+                    "flat_sample_perpendicular_beam_"
+                    "(1_plus_sec_2theta)_over_2"
+                ),
+                "exponent_min": float(
+                    np.min(result.transmission_correction.exponent_map)
+                ),
+                "exponent_max": float(
+                    np.max(result.transmission_correction.exponent_map)
+                ),
+                "relative_scale_uncertainty": (
+                    result.transmission_correction
+                    .relative_scale_uncertainty
+                ),
                 "transmission_uncertainty_model": (
-                    "configured_values_treated_as_exact"
+                    "independent_part_propagated_as_correlated_scale_"
+                    "component"
                 ),
             },
         )
@@ -400,8 +421,21 @@ def _write_snapshot(
                     result.empty_cell_transmission_correction
                     .correction_factor
                 ),
+                "correction_factor_min": (
+                    result.empty_cell_transmission_correction
+                    .correction_factor_min
+                ),
+                "correction_factor_max": (
+                    result.empty_cell_transmission_correction
+                    .correction_factor_max
+                ),
+                "relative_scale_uncertainty": (
+                    result.empty_cell_transmission_correction
+                    .relative_scale_uncertainty
+                ),
                 "transmission_uncertainty_model": (
-                    "configured_values_treated_as_exact"
+                    "independent_part_propagated_as_correlated_scale_"
+                    "component"
                 ),
             },
         )

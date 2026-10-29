@@ -19,6 +19,14 @@ class ReductionConfig:
     coordinates are permitted.  The q-range fields are optional manual
     overrides; ``None`` leaves that boundary to detector-coverage calculation
     in the reduction pipeline.
+
+    ``sample_transmission_relative_uncertainty`` and
+    ``empty_cell_transmission_relative_uncertainty`` are the relative standard
+    uncertainties of the corresponding transmission values that are
+    statistically independent of every other correction.  When a transmission
+    measurement shares its direct-beam reference with the absolute
+    calibration, the shared counting and monitor terms cancel and must not be
+    included here.
     """
 
     wavelength_angstrom: float
@@ -48,6 +56,8 @@ class ReductionConfig:
     sample_transmission: Optional[float] = None
     empty_cell_transmission: Optional[float] = None
     sample_thickness_mm: Optional[float] = None
+    sample_transmission_relative_uncertainty: Optional[float] = None
+    empty_cell_transmission_relative_uncertainty: Optional[float] = None
 
     _Q_BINNING_MODES: ClassVar[FrozenSet[str]] = frozenset({
         "linear",
@@ -119,6 +129,18 @@ class ReductionConfig:
         sample_thickness = self._as_optional_positive_float(
             "sample_thickness_mm", self.sample_thickness_mm
         )
+        sample_transmission_uncertainty = (
+            self._as_optional_non_negative_float(
+                "sample_transmission_relative_uncertainty",
+                self.sample_transmission_relative_uncertainty,
+            )
+        )
+        empty_cell_transmission_uncertainty = (
+            self._as_optional_non_negative_float(
+                "empty_cell_transmission_relative_uncertainty",
+                self.empty_cell_transmission_relative_uncertainty,
+            )
+        )
         for name, value in (
             ("wavelength_angstrom", wavelength),
             ("detector_distance_mm", detector_distance),
@@ -156,6 +178,43 @@ class ReductionConfig:
                 "empty_cell_transmission is required when transmission "
                 "correction and empty-cell subtraction are enabled."
             )
+        if (
+            self.apply_transmission
+            and sample_transmission_uncertainty is None
+        ):
+            raise ValueError(
+                "sample_transmission_relative_uncertainty is required when "
+                "apply_transmission is enabled."
+            )
+        if (
+            self.apply_transmission
+            and self.subtract_empty_cell
+            and empty_cell_transmission_uncertainty is None
+        ):
+            raise ValueError(
+                "empty_cell_transmission_relative_uncertainty is required "
+                "when transmission correction and empty-cell subtraction are "
+                "enabled."
+            )
+        if (
+            not self.apply_transmission
+            and (
+                sample_transmission_uncertainty is not None
+                or empty_cell_transmission_uncertainty is not None
+            )
+        ):
+            raise ValueError(
+                "transmission relative uncertainties require "
+                "apply_transmission."
+            )
+        if (
+            not self.subtract_empty_cell
+            and empty_cell_transmission_uncertainty is not None
+        ):
+            raise ValueError(
+                "empty_cell_transmission_relative_uncertainty was provided "
+                "but subtract_empty_cell is disabled."
+            )
         if self.apply_thickness and sample_thickness is None:
             raise ValueError(
                 "sample_thickness_mm is required when apply_thickness is "
@@ -187,6 +246,12 @@ class ReductionConfig:
             "sample_transmission": sample_transmission,
             "empty_cell_transmission": empty_cell_transmission,
             "sample_thickness_mm": sample_thickness,
+            "sample_transmission_relative_uncertainty": (
+                sample_transmission_uncertainty
+            ),
+            "empty_cell_transmission_relative_uncertainty": (
+                empty_cell_transmission_uncertainty
+            ),
         }
         for field_name, value in normalized_values.items():
             object.__setattr__(self, field_name, value)
@@ -221,6 +286,19 @@ class ReductionConfig:
         value = cls._as_finite_float(name, value)
         if value <= 0:
             raise ValueError(f"{name} must be greater than zero.")
+        return value
+
+    @classmethod
+    def _as_optional_non_negative_float(
+            cls,
+            name: str,
+            value: Optional[Real]
+    ) -> Optional[float]:
+        if value is None:
+            return None
+        value = cls._as_finite_float(name, value)
+        if value < 0:
+            raise ValueError(f"{name} must be non-negative.")
         return value
 
     @staticmethod
