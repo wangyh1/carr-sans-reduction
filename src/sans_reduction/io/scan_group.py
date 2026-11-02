@@ -53,6 +53,8 @@ def read_scan_group(
     resolved_paths = tuple(Path(path) for path in paths)
     if not resolved_paths:
         raise ValueError(f"{role} must contain at least one scan file.")
+    if len({path.resolve() for path in resolved_paths}) != len(resolved_paths):
+        raise ValueError(f"{role} must not contain duplicate scan files.")
     scans = tuple(read_ascii_scan(path) for path in resolved_paths)
     return combine_scans(scans, scan_id=scan_id, role=role)
 
@@ -83,16 +85,8 @@ def combine_scans(
                 f"{first.detector_shape}, scan {index} has "
                 f"{scan.detector_shape}."
             )
-        first_position = (
-            None
-            if first.motor_positions is None
-            else first.motor_positions[0]
-        )
-        scan_position = (
-            None
-            if scan.motor_positions is None
-            else scan.motor_positions[0]
-        )
+        first_position = first.motor_positions
+        scan_position = scan.motor_positions
         if scan_position != first_position:
             raise ValueError(
                 f"{role} scan detector motor positions must match; scan 0 "
@@ -145,8 +139,8 @@ def combine_scans(
     return combined
 
 
-def detector_motor_position_mm(scan: Scan, *, role: str) -> int:
-    """Return the first integer motor position from an experimental header."""
+def detector_motor_position_mm(scan: Scan, *, role: str, index: int = 0) -> int:
+    """Return the selected integer motor position from an experimental header."""
 
     positions = scan.motor_positions
     if positions is None:
@@ -166,7 +160,9 @@ def detector_motor_position_mm(scan: Scan, *, role: str) -> int:
             f"{role} data header motor positions must be integer "
             "millimetres."
         )
-    return int(positions[0])
+    if type(index) is not int or index not in (0, 1):
+        raise ValueError("motor position index must be 0 or 1.")
+    return int(positions[index])
 
 
 def _sum_optional_integers(

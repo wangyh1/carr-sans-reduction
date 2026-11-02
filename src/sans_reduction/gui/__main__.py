@@ -110,7 +110,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
 
-    from sans_reduction.gui.main_window import MainWindow
+    from sans_reduction.gui.task_window import MainWindow
 
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough

@@ -1,6 +1,6 @@
 # carr-sans-reduction 开发者指南
 
-本文说明当前简化规约流程的数据契约、模块边界和双输出格式。科学假设以代码和测试为最终依据。
+本文说明当前简化规约流程的科学假设、数据契约、模块边界和双输出格式。代码、测试与文档应遵守相同契约；存在冲突时须核实科学预期。
 
 ## 1. 设计边界
 
@@ -62,9 +62,14 @@ src/sans_reduction/
     └── pipeline.py
 ```
 
-批量规约显式接收仪器 YAML、批次 YAML 和 sample-info YAML。
-三者 ID 必须为 `carr-sans-30m`。标定子命令复用同一套三级 YAML，
-按测量索引读取所需扫描。
+图形界面与 `reduce-files` 使用内存任务、显式文件选择和本次几何标定，
+通过共享 `app.BatchRunner` 调用上述计算模块。`models.task` 定义任务和标定
+记录，`io.task_config` 处理独立 MASK 与规约设置，`app.tasks` 处理校验、
+标定绑定和冻结；`gui.task_window` 仅组织交互与后台工作线程。详见第 13 节。
+
+兼容命令 `reduce` 仍显式接收仪器 YAML、批次 YAML 和 sample-info YAML，
+三者 ID 必须为 `carr-sans-30m`。兼容诊断子命令复用同一套三级 YAML，按测量
+索引读取所需扫描。新任务可导入它们的参数、mask 和文件引用，但不导入历史几何标定。
 
 IO 模块负责文件格式，reduction 模块负责科学计算，models 只保存基础数据。pipeline 是编排入口，不承担命令行解析或路径命名。
 
@@ -237,7 +242,7 @@ V_per_mm = V / sample_thickness_mm²
 
 ### 4.5 直射束 I0 绝对标定
 
-批次 YAML 中的 `absolute_calibration.enabled` 控制绝对标定。启用时必须同时
+规约选项中的 `absolute_calibration.enabled` 控制绝对标定。启用时必须同时
 启用透射率校正与厚度归一化；每条样品测量必须提供 `air_direct` 与
 `air_direct_attenuator_transmission`。未用衰减片时明确填写 `1.0`；使用衰减片
 时填写实测透过率 `0 < T_att <= 1`。可选填写
@@ -317,7 +322,7 @@ q-map 使用波长、样品到探测器距离、像素尺寸和束流中心计�
 
 ### 4.8 Mask 定义
 
-仪器配置读取器把 `detector.mask.regions` 解析为不可变
+独立 MASK 读取器或兼容仪器配置读取器把排除区域解析为不可变
 `MaskDefinition`；`compile_valid_pixel_mask()` 根据仪器探测器尺寸生成
 `True = 有效` 的二维矩阵。当前支持包含端点的 `rectangle` 和指定宽度的
 `edge`，所有启用区域取并集。解析器拒绝重复键、未知字段、重复区域名、
@@ -447,7 +452,7 @@ output/snapshots/<generated_output_stem>.h5
 数值数组使用 gzip、shuffle 和 Fletcher32。JSON dataset 使用严格 JSON，禁止 `NaN` 和 `Infinity`。原始文档按字节读取后以 UTF-8 保存，因此保留原换行形式；SHA-256 对原字节计算。
 
 Python 库调用可省略原始扫描、空 Cell、配置和 mask 的源文件路径，此时快照仍保存
-计算状态，但相应 `provided` 属性为 false。批量 CLI 在 `groups` 下归档
+计算状态，但相应 `provided` 属性为 false。兼容批量 CLI 在 `groups` 下归档
 五类测量文件以及仪器、批次、样品信息三份 YAML。启用绝对标定后，I0 ROI
 与因子记录在中间结果中；内嵌 mask 的解析结果不含独立 `version` 字段。
 
@@ -539,7 +544,7 @@ YAML 格式
 ## 10. 束流中心标定
 
 [`calibrate_beam_center()`](../src/sans_reduction/calibration/beam_center.py)
-是独立于归约和样探距偏移量标定的高频流程。它只接收探测器数据、像素尺寸
+是独立于规约和样探距偏移量标定的流程。它只接收探测器数据、像素尺寸
 及可选拟合初值，不接收波长、山嵛酸银晶面间距、电机位置或样探距。它也
 可接收 `empty_cell_scattering`、`normalization_mode` 和
 `valid_pixel_mask`；底层单扫描 API 保持不变，CLI 负责从三级 YAML
@@ -571,17 +576,18 @@ mask，从批次配置读取
 `empty_cell_scattering` 读取背景。未参与标定的直射束文件不会被读取。
 YAML Writer 使用临时文件和原子替换，默认保护已有报告。输出中不包含
 `detector_distance_mm` 或 `detector_distance_offset_mm`，从数据契约上避免
-高频束流中心标定意外改变低频机械标定参数。
+束流中心标定意外改变机械标定参数。工作台还支持独立的直射束质心方法，见第 13 节。
 
 ## 11. 样探距偏移标定
 
 [`calibrate_detector_distance_offset()`](../src/sans_reduction/calibration/detector_distance.py)
-是单扫描、固定束心的低频机械标定流程。底层 API 要求调用方提供当前
+是单扫描、固定束心的标定流程。底层 API 要求调用方提供当前
 探测器电机位置对应的束心和波长；三级 YAML CLI 从
 `Scan.motor_positions[0]` 读取电机位置，从仪器配置精确查找束心，并从
 样品信息读取波长。
 束心在此过程中不参与拟合，避免距离与中心参数相互补偿。不同探测器位置
-可能具有不同束心，因此 API 和 CLI 都不接受多扫描输入。
+可能具有不同束心，因此底层 API 不混合不同位置的扫描。新任务允许将形状和
+完整电机位置一致的重复扫描先按原始计数合并，再调用该 API。
 
 对参考晶面间距 \(d\)、环级次 \(n\) 和波长 \(\lambda\)，计算：
 
@@ -606,9 +612,13 @@ Cell 扣除。波长、晶面间距、像素尺寸和电机位置的系统误差
 中的波长；缺少匹配束芯时命令失败。
 输出 `DetectorDistanceOffsetCalibrationResult` 报告保存数据源、固定束心、
 参考参数、环拟合质量、样探距、偏移、不确定度和处理 provenance。Writer
-默认保护已有文件，CLI 不直接修改所选配置；审核后将
+默认保护已有文件，兼容 CLI 不直接修改所选配置；该入口审核后可将
 `calibration.detector_distance_offset_mm` 显式写入实际仪器配置的
 `detector.detector_distance_offset_mm`。
+
+工作台的距离环法要求显式输入晶面间距，报告标识为用户提供的参考；本次任务
+应用标定记录即可执行，不要求写回仪器配置。offset + dtz 方法也须在本次任务
+明确提供 offset 和来源，并与独立完成的束心标定配合使用。
 
 ## 12. 测试
 
@@ -619,3 +629,64 @@ python -m pytest -q
 测试覆盖配置解析、各数值步骤、合成衍射环标定、Writer 和 CLI。
 数值测试自行生成扫描，不依赖仓库外的具体实验数据文件；
 `test/test_workflow_config.py` 另校验仓库跟踪的三份配置模板。
+
+## 13. 文件选择任务与持久化契约
+
+`InstrumentProfile` 仅保存固定探测器参数、来源和仪器标识，不含历史束心、
+样探距或 mask。CARR 的 `dtz_index` 必须为整数 `0`，即头信息第一项，单位 mm。
+`MeasurementDraft` 保存稳定 ID、样品属性、实验条件、显式文件路径和可选标定
+记录；不完整草稿允许编辑，但不能冻结执行。路径在进入任务时解析为绝对路径。
+
+`CalibrationRecord` 绑定方法、数值、探测器参数、适用 dtz、MASK 定义摘要、
+标定文件原始字节 SHA-256 和报告。距离环法额外绑定波长与具体束心记录 ID；
+offset 方法独立于 MASK、波长和束心。标定应用范围由用户选择，逐行检查探测器
+和 dtz，禁止最近位置匹配。新建任务无标定；旧三 YAML 导入也不应用旧几何。
+
+`freeze_task()` 校验所选测量并生成不可变 `TaskSnapshot`。可选参考角色仅在相应
+校正开启时要求存在。`BatchRunner.preflight()` 复用公共读取、归一化参考准备及
+输出检查，不写结果；`run()` 使用同一准备流程和 `reduce_scan()`。界面、菜单和
+CLI 不维护独立公式。线程接收冻结任务，执行前及写出前检查来源哈希；归档时还
+检查实际读到的原始字节。任务修改不会改变已产生的 `ReductionResult`。
+
+新任务快照在既有 metadata JSON 中保存完整内存选项、测量属性、标定及来源
+摘要；`source_documents/groups` 保存实际参与计算的扫描、几何标定扫描和独立
+MASK 文件。透射率报告保存在 `transmission_measurements`，完整 mask 定义与
+最终布尔数组仍按原契约归档。未保存的界面参数与已保存参数同样可追溯。
+
+### 13.1 直射束 ROI 质心
+
+对用户指定的闭区间 ROI 与有效像素 mask 的交集，令原始计数为 `N_i`：
+
+```text
+S = sum(N_i)
+cx = sum(N_i * x_i) / S
+cy = sum(N_i * y_i) / S
+Var(cx) ≈ sum(N_i * (x_i - cx)^2) / S^2
+Var(cy) ≈ sum(N_i * (y_i - cy)^2) / S^2
+```
+
+最后两式由独立泊松计数和一阶误差传播得到，报告为像素单位的标准误差。
+均匀归一化因子在质心比值中抵消，因此此方法直接使用原始计数，并不对二维数据
+执行背景扣除或修正。ROI 必须位于探测器内，包含可定位的束斑且总计数为正。
+方法适用于完整、未饱和、背景可忽略的直射束；上述统计误差不描述背景、遮挡或
+截断造成的系统偏差，也不传播为规约 `Sigma I(Q)` 或虚构的 `Sigma Q`。
+
+### 13.2 独立文件和版本
+
+| 契约 | 当前版本及范围 |
+| --- | --- |
+| 规约设置 | `format: carr-sans-reduction-settings`，`schema_version: 1`；`instrument` 为基础参数，`options` 为 `BatchConfig` 字段及嵌套绝对标定选项 |
+| 独立 MASK | `format: carr-sans-mask`，`version: 1`；`detector_shape` 与 `regions`，使用已有 MaskDefinition 语义 |
+| 内存任务快照来源 | `task_format_version: 1`，保存在结果 metadata 中 |
+| 直射束质心报告 | `format: carr-sans-direct-center`，`format_version: 1` |
+| offset 距离报告 | `format: carr-sans-distance-from-offset`，`format_version: 1` |
+
+设置读取拒绝未知键、重复键、无效版本、类型、范围和开关依赖。MASK 独立于
+规约设置；设置不保存测量列表、MASK 路径、束心或距离结果。文件写入采用同目录
+临时文件和原子替换，默认不覆盖。
+
+HDF5 仍为格式 12：上述任务信息使用已有通用 metadata 和来源文档组，没有改变
+数据集结构或数值语义。规约算法版本保持原值，因为计算顺序、公式、单位、像素
+方差与共享尺度传播均复用既有实现。环法报告沿用各自格式版本，并附带任务依赖。
+兼容三份 YAML 的版本保持原值；参考角色允许空列表是向后兼容的输入放宽，开启
+相应校正时仍由公共预检要求必需文件。软件发行版本不代表这些独立格式版本。

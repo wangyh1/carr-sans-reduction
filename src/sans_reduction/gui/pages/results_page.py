@@ -1,5 +1,7 @@
 """Result page: I(q) curves of the measurements written in this session."""
 
+from dataclasses import asdict
+import json
 from pathlib import Path
 from typing import Optional
 
@@ -18,9 +20,13 @@ from PySide6.QtWidgets import (
     QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
+    QPlainTextEdit,
+    QComboBox,
 )
+from sans_reduction.gui.widgets.detector_view import DetectorView
 
 from sans_reduction.app import BatchReport
+from sans_reduction.io.iq_writer import write_iq_curve
 from sans_reduction.gui.run_controller import RunController
 from sans_reduction.gui.widgets.iq_curve_canvas import IqCurveCanvas
 
@@ -35,6 +41,7 @@ class ResultsPage(QWidget):
     ) -> None:
         super().__init__(parent)
         self._curves: dict[str, tuple[str, object]] = {}
+        self._outcomes = {}
 
         self.tree = QTreeWidget(self)
         self.tree.setHeaderLabels(["输出名", "样品", "q 点数"])
@@ -46,8 +53,8 @@ class ResultsPage(QWidget):
         self.canvas = IqCurveCanvas(self)
         self.log_scale = QCheckBox("对数强度轴", self)
         self.log_scale.stateChanged.connect(self._on_log_toggled)
-        self.export_button = QPushButton("导出当前曲线 CSV…", self)
-        self.export_button.clicked.connect(self._export_csv)
+        self.export_button = QPushButton("另存当前曲线 DAT…", self)
+        self.export_button.clicked.connect(self._export_curve)
         self.export_button.setEnabled(False)
 
         self.table = QTableWidget(0, 4, self)
@@ -69,6 +76,16 @@ class ResultsPage(QWidget):
         right_layout.addLayout(toolbar)
         right_layout.addWidget(self.canvas, 3)
         right_layout.addWidget(self.table, 1)
+        self.image_stage = QComboBox(self)
+        self.image_stage.addItems(["规约后二维强度", "原始计数", "固定 MASK", "最终 MASK", "束挡阴影"])
+        self.image_stage.currentIndexChanged.connect(self._on_selection_changed)
+        right_layout.addWidget(self.image_stage)
+        self.detector = DetectorView(self)
+        right_layout.addWidget(self.detector, 2)
+        self.details = QPlainTextEdit(self)
+        self.details.setReadOnly(True)
+        self.details.setMaximumHeight(130)
+        right_layout.addWidget(self.details)
 
         splitter = QSplitter(Qt.Orientation.Horizontal, self)
         splitter.addWidget(self.tree)
@@ -89,10 +106,12 @@ class ResultsPage(QWidget):
         """Populate the page from one finished batch."""
 
         self._curves.clear()
+        self._outcomes.clear()
         self.tree.clear()
         for outcome in report.outcomes:
             curve = outcome.result.iq_curve
             label = outcome.output_stem
+            self._outcomes[label] = outcome
             sample_name = outcome.measurement.sample_name
             self._curves[label] = (sample_name, curve)
             item = QTreeWidgetItem(
@@ -118,6 +137,21 @@ class ResultsPage(QWidget):
                 )
         self.canvas.set_curves(selected)
         self._fill_table(selected)
+        items = self.tree.selectedItems()
+        if items:
+            label = items[0].data(0, Qt.ItemDataRole.UserRole)
+            outcome = self._outcomes[label]
+            result = outcome.result
+            stage = self.image_stage.currentIndex()
+            images = (result.reduced_intensity, result.raw_counts,
+                      result.configured_valid_pixel_mask.astype(float), result.valid_pixel_mask.astype(float),
+                      (result.configured_valid_pixel_mask & ~result.valid_pixel_mask).astype(float))
+            self.detector.set_detector_data(images[stage], mask=~result.valid_pixel_mask if stage < 2 else None,
+                                            title=self.image_stage.currentText())
+            self.details.setPlainText(f"曲线：{outcome.user_output}\n快照：{outcome.snapshot_output}\n"
+                                       f"完成：{result.completed_at}\n单位：{result.iq_curve.intensity_unit}\n"
+                                       + json.dumps(asdict(result.config), ensure_ascii=False, indent=2)
+                                       + "\n来源与标定：\n" + str(result.iq_curve.metadata))
 
     def _fill_table(self, selected) -> None:
         self.table.setRowCount(0)
@@ -143,8 +177,8 @@ class ResultsPage(QWidget):
     def _on_log_toggled(self) -> None:
         self.canvas.set_log_scale(self.log_scale.isChecked())
 
-    def _export_csv(self) -> None:
-        from PySide6.QtWidgets import QFileDialog
+    def _export_curve(self) -> None:
+        from PySide6.QtWidgets import QFileDialog, QMessageBox
 
         selected = self.tree.selectedItems()
         if not selected:
@@ -152,27 +186,18 @@ class ResultsPage(QWidget):
         label = selected[0].data(0, Qt.ItemDataRole.UserRole)
         if label not in self._curves:
             return
-        curve = self._curves[label][1]
         path, _ = QFileDialog.getSaveFileName(
             self,
-            "导出曲线 CSV",
-            str(Path.cwd() / f"{label}.csv"),
-            "CSV (*.csv)",
+            "另存曲线 DAT",
+            str(Path.cwd() / f"{label}.dat"),
+            "DAT (*.dat)",
         )
         if not path:
             return
-        q = np.asarray(curve.q)
-        intensity = np.asarray(curve.intensity)
-        uncertainty = np.asarray(curve.uncertainty)
-        n_pixels = np.asarray(curve.n_pixels)
-        header = f"Q ({curve.q_unit}),I(Q) ({curve.intensity_unit}),dI(Q),n_pixels"
-        rows = [header]
-        for row in range(len(q)):
-            rows.append(
-                f"{q[row]:.10g},{intensity[row]:.10g},"
-                f"{uncertainty[row]:.10g},{int(n_pixels[row])}"
-            )
-        Path(path).write_text("\n".join(rows) + "\n", encoding="utf-8")
+        try:
+            write_iq_curve(self._outcomes[label].result, path, overwrite=True)
+        except (OSError, TypeError, ValueError) as error:
+            QMessageBox.warning(self, "导出失败", str(error))
 
 
 __all__ = [

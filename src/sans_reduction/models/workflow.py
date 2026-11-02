@@ -558,7 +558,7 @@ def _as_scan_references(
     ):
         raise TypeError(f"{name} must be a sequence of scan references.")
     references = tuple(value)
-    if not references:
+    if not references and name == "sample_scattering":
         raise ValueError(f"{name} must contain at least one scan reference.")
     normalized = []
     for index, item in enumerate(references):

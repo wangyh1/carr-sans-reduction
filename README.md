@@ -12,11 +12,31 @@ python -m venv .venv
 python -m pip install -e .
 ```
 
-开发测试使用 `python -m pip install -e ".[dev]"` 和 `python -m pytest -q`。
+图形界面使用 `python -m pip install -e ".[gui]"` 安装。
+开发测试使用 `python -m pip install -e ".[dev,gui]"` 和 `python -m pytest -q`。
 
-## 配置与批量规约
+## 图形界面与文件选择
 
-项目跟踪三份配置模板：
+```powershell
+python -m sans_reduction.gui
+```
+
+也可运行安装后的 `sans-reduce-gui`。界面按“测量、几何标定、MASK、规约设置、结果”组织：
+
+1. 添加测量，手动选择样品及所需参考扫描，填写样品名、厚度、波长和光阑。
+2. 在规约设置中确认探测器尺寸、像素尺寸及其来源；按需加载独立 MASK。
+3. 每次任务分别完成束心与样探距标定，检查结果后应用到所选测量。束心支持标样衍射环和直射束 ROI 计数质心；样探距支持标样衍射环和明确来源的 `offset + dtz`。`dtz` 是扫描头 `motor positions` 第一项，单位 mm。
+4. 设置归一化、校正和 q 分箱，选择输出目录，先预检再规约所选或全部测量。
+
+“保存/读取规约配置”保存可复用的探测器基础参数和处理选项，不保存测量文件列表、MASK 路径或本次标定。新建任务需重新选择文件和应用标定。界面编辑的参数直接用于执行，无须先保存。
+
+已有仪器 YAML 中的 MASK 可在 MASK 页单独导入并导出为独立文件；也可导入旧三份 YAML 的参数和测量列表，但必须在当前任务重新标定。独立 MASK 使用本项目的版本化 YAML 格式，支持边缘和矩形排除区域。
+
+详细操作、MASK 示例、条件输入和自测步骤见[工作台使用说明](docs/task-workflow.md)。命令行 `reduce-files` 和交互菜单的“选文件规约”也使用同一任务、标定与执行逻辑；参数见 `sans-reduce reduce-files --help`。
+
+## 兼容入口：三份 YAML 批量规约
+
+已有 CLI 工作流仍可使用三份配置模板：
 
 - [`config/carr-sans-30m.yaml`](config/carr-sans-30m.yaml)：仪器几何、位置标定和探测器 mask。
 - [`config/batch.yaml`](config/batch.yaml)：本批次的归一化、校正开关、q 分箱及束斑 ROI 参数。
@@ -40,7 +60,7 @@ sans-reduce reduce `
 
 `reduce` 默认处理样品信息中的全部 `measurements`。可用 `--output-dir DIR` 改变输出目录，`--overwrite` 覆盖同名结果；全局 `-v` 和 `--log-file FILE` 放在 `reduce` 之前。完整参数见 `sans-reduce --help` 和 `sans-reduce reduce --help`。
 
-## 诊断命令
+## 兼容入口：诊断命令
 
 以下子命令也使用同一套三级 YAML，通过从零开始的 `--measurement-index` 选择一条测量：
 

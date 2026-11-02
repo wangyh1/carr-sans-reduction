@@ -45,6 +45,7 @@ def write_reduction_snapshot(
         ] = None,
         command_line: Optional[Sequence[str]] = None,
         overwrite: bool = False,
+        expected_source_hashes: Optional[Mapping[str, str]] = None,
 ) -> None:
     """Persist raw inputs, resolved state, intermediates, and final I(q)."""
 
@@ -131,6 +132,7 @@ def write_reduction_snapshot(
                 resolved_mask_mapping=resolved_mask_mapping,
                 source_document_groups=normalized_document_groups,
                 command_line=command_line,
+                expected_source_hashes=expected_source_hashes,
             )
             archive.flush()
         os.replace(temporary_path, path)
@@ -149,6 +151,7 @@ def _write_snapshot(
         resolved_mask_mapping: Optional[Mapping[str, Any]],
         source_document_groups: Mapping[str, tuple[Path, ...]],
         command_line: Optional[Sequence[str]],
+        expected_source_hashes=None,
 ) -> None:
     """Populate one already-open HDF5 archive."""
 
@@ -185,7 +188,7 @@ def _write_snapshot(
 
     documents = inputs.create_group("source_documents", track_order=True)
     for name, source_path in source_paths.items():
-        _write_source_document(documents, name, source_path)
+        _write_source_document(documents, name, source_path, expected_source_hashes)
     groups = documents.create_group("groups", track_order=True)
     for role, paths in source_document_groups.items():
         role_group = groups.create_group(role, track_order=True)
@@ -194,6 +197,7 @@ def _write_snapshot(
                 role_group,
                 f"{index:04d}",
                 source_path,
+                expected_source_hashes,
             )
 
     configuration = archive.create_group(
@@ -669,6 +673,7 @@ def _write_source_document(
         group: h5py.Group,
         name: str,
         path: Optional[Path],
+        expected_source_hashes=None,
 ) -> None:
     """Archive one exact UTF-8 source file plus its identity."""
 
@@ -677,6 +682,10 @@ def _write_source_document(
     if path is None:
         return
     content = path.read_bytes()
+    if expected_source_hashes is not None:
+        expected = expected_source_hashes.get(str(path.resolve()))
+        if expected is None or hashlib.sha256(content).hexdigest() != expected:
+            raise ValueError(f"Source changed since task preparation: {path}")
     try:
         text = content.decode("utf-8")
     except UnicodeDecodeError as error:

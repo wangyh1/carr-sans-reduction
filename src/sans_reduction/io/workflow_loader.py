@@ -52,6 +52,7 @@ class WorkflowContext:
     batch: BatchConfig
     sample_info: SampleInfo
     valid_pixel_mask: np.ndarray
+    dtz_index: int = 0
 
 
 @dataclass(frozen=True)
@@ -189,6 +190,7 @@ def prepare_workflow_measurement(
     motor_position = detector_motor_position_mm(
         sample_scan,
         role=f"measurements[{index}].sample_scattering",
+        index=context.dtz_index,
     )
     conditions = context.sample_info.experimental_conditions
     output_stem = build_output_stem(
@@ -229,6 +231,7 @@ def prepare_workflow_measurement(
         empty_cell_position = detector_motor_position_mm(
             empty_cell_scan,
             role=f"measurements[{index}].empty_cell_scattering",
+            index=context.dtz_index,
         )
         if empty_cell_position != motor_position:
             raise ValueError(
@@ -254,6 +257,7 @@ def resolve_measurement_geometry(
         scan: Scan,
         *,
         require_beam_center: bool = True,
+        dtz_index: int = 0,
 ) -> MeasurementGeometry:
     """Resolve detector position, distance, and optionally beam centre."""
 
@@ -267,6 +271,7 @@ def resolve_measurement_geometry(
     motor_position = detector_motor_position_mm(
         scan,
         role="sample scattering",
+        index=dtz_index,
     )
     beam_center = (
         instrument.beam_center_for(motor_position)
@@ -293,6 +298,7 @@ def resolve_workflow_reduction_config(
         empty_cell_transmission: Optional[Real] = None,
         sample_transmission_relative_uncertainty: Optional[Real] = None,
         empty_cell_transmission_relative_uncertainty: Optional[Real] = None,
+        dtz_index: int = 0,
 ) -> ReductionConfig:
     """Resolve one reduction config from the three-level workflow."""
 
@@ -306,7 +312,7 @@ def resolve_workflow_reduction_config(
         raise ValueError(
             "batch instrument_id must match the instrument configuration."
         )
-    geometry = resolve_measurement_geometry(instrument, scan)
+    geometry = resolve_measurement_geometry(instrument, scan, dtz_index=dtz_index)
     beam_center = geometry.beam_center_pixel
     if beam_center is None:
         raise RuntimeError("Resolved workflow geometry has no beam centre.")

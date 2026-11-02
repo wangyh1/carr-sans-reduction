@@ -21,7 +21,7 @@ from sans_reduction.models.workflow import BatchConfig, SampleInfo
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
 CONFIG_ROOT = REPOSITORY_ROOT / "config"
-GLASSY_CARBON = CONFIG_ROOT / "GlassyCarbon2605.yaml"
+SAMPLE_TEMPLATE = CONFIG_ROOT / "sample_info_example.yaml"
 
 
 @pytest.fixture()
@@ -34,7 +34,7 @@ def workdir(tmp_path):
 
 
 def _sample_info() -> SampleInfo:
-    source = read_sample_info(GLASSY_CARBON)
+    source = read_sample_info(SAMPLE_TEMPLATE)
     return replace(
         source,
         measurements=tuple(
@@ -125,7 +125,7 @@ def test_sample_info_round_trips_in_place(workdir):
     )
     reloaded = read_sample_info(written)
     assert _resolved_roles(reloaded, written) == _resolved_roles(
-        original, GLASSY_CARBON,
+        original, SAMPLE_TEMPLATE,
     )
     assert (
         reloaded.measurements[0].sample_thickness_mm
@@ -147,7 +147,7 @@ def test_sample_info_rebases_scan_paths_into_a_new_directory(workdir):
         original,
         nested / "sample_info.yaml",
         base_directory=nested,
-        scan_base_directory=CONFIG_ROOT,
+        scan_base_directory=workdir,
     )
     document = yaml.safe_load(written.read_text(encoding="utf-8"))
     first = document["measurements"][0]["sample_scattering"][0]
@@ -156,7 +156,7 @@ def test_sample_info_rebases_scan_paths_into_a_new_directory(workdir):
     assert "\\" not in first
     reloaded = read_sample_info(written)
     assert _resolved_roles(reloaded, written) == _resolved_roles(
-        original, GLASSY_CARBON,
+        original, workdir / "sample_info.yaml",
     )
 
 
@@ -196,7 +196,7 @@ def test_sample_info_keeps_scan_numbers(workdir):
             _normalise(path)
             for path in resolve_scan_paths(
                 getattr(with_numbers.measurements[0], role),
-                sample_info_path=GLASSY_CARBON,
+                sample_info_path=SAMPLE_TEMPLATE,
             )
         )
 

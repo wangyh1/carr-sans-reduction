@@ -22,12 +22,14 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+gui = ["PySide6>=6.5"]
 dev = [
     "pytest>=7.0",
 ]
 
 [project.scripts]
 sans-reduce = "sans_reduction.cli:main"
+sans-reduce-gui = "sans_reduction.gui.__main__:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/sans_reduction"]

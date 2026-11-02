@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QVBoxLayout, QWidget
 
 
 class DetectorView(QWidget):
-    """Show one detector matrix with a logarithmic colour scale."""
+    """Show a detector matrix with a signed logarithmic colour scale."""
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -26,7 +26,8 @@ class DetectorView(QWidget):
     def clear(self) -> None:
         """Remove the current image."""
 
-        self._axes.clear()
+        self._figure.clear()
+        self._axes = self._figure.add_subplot(111)
         self._axes.set_axis_off()
         self._canvas.draw_idle()
 
@@ -42,7 +43,9 @@ class DetectorView(QWidget):
         values = np.asarray(data, dtype=float)
         if values.ndim != 2:
             raise ValueError("detector data must be a 2D array.")
-        display = np.log1p(np.clip(values, 0.0, None))
+        display = np.sign(values) * np.log1p(np.abs(values))
+        self._figure.clear()
+        self._axes = self._figure.add_subplot(111)
         self._axes.clear()
         self._axes.set_axis_on()
         image = self._axes.imshow(
@@ -64,17 +67,26 @@ class DetectorView(QWidget):
                     vmin=0,
                     vmax=1,
                 )
-        # The colour axis is logarithmic in the original counts.
-        ticks = np.linspace(display.min(), display.max(), 5)
+        # Signed log scaling retains finite negative reduced intensities.
+        ticks = np.unique(np.linspace(display.min(), display.max(), 5))
         self._axes.figure.colorbar(
             image,
             ax=self._axes,
-            label="log(1 + counts)",
+            label="sign(I) log(1 + |I|)",
             ticks=ticks,
         )
         self._axes.set_title(title, fontsize=9)
         self._axes.set_xlabel("detector x / pixel", fontsize=8)
         self._axes.set_ylabel("detector y / pixel", fontsize=8)
+        self._canvas.draw_idle()
+
+    def show_geometry(self, center, radius_mm=None, pixel_size=None):
+        """Overlay a calibrated centre and optional physical-radius ellipse."""
+        self._axes.plot([center[0]], [center[1]], marker="+", color="cyan", markersize=16)
+        if radius_mm is not None and pixel_size is not None:
+            from matplotlib.patches import Ellipse
+            self._axes.add_patch(Ellipse(center, 2 * radius_mm / pixel_size[0],
+                                        2 * radius_mm / pixel_size[1], fill=False, color="cyan"))
         self._canvas.draw_idle()
 
 

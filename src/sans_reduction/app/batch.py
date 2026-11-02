@@ -1,7 +1,8 @@
 """Batch reduction orchestration shared by the CLI and the desktop GUI."""
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace, asdict
+import json
 import logging
 from pathlib import Path
 from typing import Any, Optional
@@ -128,7 +129,7 @@ class BatchRunner:
             request.instrument_config,
             request.batch_config,
             request.sample_info,
-        )
+        ) if request.snapshot is None else self._task_contexts()[0]
         instrument = context.instrument
         batch = context.batch
         sample_info = context.sample_info
@@ -144,18 +145,25 @@ class BatchRunner:
             valid_pixel_mask.size - valid_pixel_count,
         )
 
-        total = len(sample_info.measurements)
+        total = (len(sample_info.measurements) if request.snapshot is None
+                 else len(request.snapshot.task.measurements))
         conditions = sample_info.experimental_conditions
         required_roles = _required_roles(batch)
         prepared = self._prepare_measurements(
             context,
             required_roles,
             total=total,
-        )
+        ) if request.snapshot is None else self.preflight()
         if self._should_cancel():
             raise BatchCancelled()
 
         for item in prepared:
+            if request.snapshot is not None:
+                context = self._contexts[item.index]
+                instrument = context.instrument
+                conditions = context.sample_info.experimental_conditions
+                from sans_reduction.app.tasks import verify_sources
+                verify_sources(request.snapshot)
             if self._should_cancel():
                 raise BatchCancelled()
             self._on_event(_event(
@@ -186,7 +194,7 @@ class BatchRunner:
                     empty_cell_transmission_result=(
                         item.empty_cell_transmission_result
                     ),
-                ),
+                ) if request.snapshot is None else self._task_metadata(item),
                 absolute_calibration=item.absolute_calibration,
             )
             self._log_reduced(item, result)
@@ -213,12 +221,65 @@ class BatchRunner:
         )
         return BatchReport(outcomes=tuple(self._completed))
 
+    def _task_contexts(self):
+        from sans_reduction.app.tasks import workflow_contexts
+        self._contexts = workflow_contexts(self._request.snapshot)
+        return self._contexts
+
+    def preflight(self) -> list[_PreparedMeasurement]:
+        """Prepare all selected inputs and output targets without writing."""
+        if self._request.snapshot is None:
+            context = load_workflow_context(self._request.instrument_config,
+                                            self._request.batch_config,
+                                            self._request.sample_info)
+            return self._prepare_measurements(context, _required_roles(context.batch),
+                                              total=len(context.sample_info.measurements))
+        contexts = self._task_contexts()
+        prepared = []
+        for index, context in enumerate(contexts):
+            items = self._prepare_measurements(context, _required_roles(context.batch),
+                                               total=len(contexts), progress_offset=index)
+            prepared.append(replace(items[0], index=index))
+        stems = [item.output_stem.casefold() for item in prepared]
+        if len(stems) != len(set(stems)):
+            raise ValueError("所选测量产生了重复输出名称。")
+        from sans_reduction.app.tasks import verify_sources
+        verify_sources(self._request.snapshot)
+        return prepared
+
+    def _task_metadata(self, item):
+        snapshot = self._request.snapshot
+        row = snapshot.task.measurements[item.index]
+        return {
+            "task_format_version": 1,
+            "measurement_id": row.id,
+            "instrument_profile": asdict(snapshot.task.profile),
+            "reduction_options": asdict(snapshot.task.options),
+            "measurement": asdict(row),
+            "source_sha256": dict(snapshot.source_hashes),
+            "geometry": {"beam_center": json.loads(row.center.report_json),
+                         "distance": json.loads(row.distance.report_json),
+                         "beam_center_pixel": list(row.center.values),
+                         "sample_detector_distance_mm": row.distance.values[0]},
+            "input_files": {role: [str(p) for p in paths] for role, paths in item.paths.items()},
+            "transmission_measurements": {
+                "sample": (item.sample_transmission_result.to_mapping()
+                           if item.sample_transmission_result is not None else None),
+                "empty_cell": (item.empty_cell_transmission_result.to_mapping()
+                               if item.empty_cell_transmission_result is not None else None),
+                "direct_beam_role": "air_direct",
+            },
+            "output_files": {"user_iq_curve": str(item.user_output),
+                             "developer_snapshot": str(item.snapshot_output)},
+        }
+
     def _prepare_measurements(
             self,
             context,
             required_roles: list[str],
             *,
             total: int,
+            progress_offset: int = 0,
     ) -> list[_PreparedMeasurement]:
         request = self._request
         batch = context.batch
@@ -235,7 +296,7 @@ class BatchRunner:
                 raise BatchCancelled()
             self._on_event(BatchEvent(
                 stage=BatchStage.PREPARE,
-                index=index,
+                index=index + progress_offset,
                 total=total,
                 sample_name=measurement.sample_name,
             ))
@@ -244,7 +305,7 @@ class BatchRunner:
                 index,
                 roles=required_roles,
                 scan_cache=scan_cache,
-                validate_all_paths=True,
+                validate_all_paths=self._request.snapshot is None,
             )
             paths = workflow_measurement.paths
             sample_scan = workflow_measurement.scans["sample_scattering"]
@@ -269,7 +330,7 @@ class BatchRunner:
             if batch.apply_transmission:
                 self._on_event(BatchEvent(
                     stage=BatchStage.TRANSMIT,
-                    index=index,
+                    index=index + progress_offset,
                     total=total,
                     sample_name=measurement.sample_name,
                     output_stem=output_stem,
@@ -332,6 +393,7 @@ class BatchRunner:
                     )
                 )
             config = resolve_workflow_reduction_config(
+                dtz_index=context.dtz_index,
                 instrument=instrument,
                 batch=batch,
                 scan=sample_scan,
@@ -358,7 +420,7 @@ class BatchRunner:
             if batch.absolute_calibration.enabled:
                 self._on_event(BatchEvent(
                     stage=BatchStage.CALIBRATE,
-                    index=index,
+                    index=index + progress_offset,
                     total=total,
                     sample_name=measurement.sample_name,
                     output_stem=output_stem,
@@ -469,6 +531,16 @@ class BatchRunner:
             "batch_configuration": (request.batch_config,),
             "sample_information": (request.sample_info,),
         }
+        if request.snapshot is not None:
+            from sans_reduction.app.tasks import verify_sources
+            verify_sources(request.snapshot)
+            row = request.snapshot.task.measurements[item.index]
+            source_groups = {role: paths for role, paths in item.paths.items()
+                             if role in _required_roles(request.snapshot.task.options)}
+            source_groups["geometry_calibration"] = tuple(
+                Path(p) for p in dict((*row.center.sources, *row.distance.sources)))
+            if request.snapshot.task.mask_path:
+                source_groups["mask"] = (Path(request.snapshot.task.mask_path),)
         write_reduction_snapshot(
             result,
             item.snapshot_output,
@@ -484,6 +556,8 @@ class BatchRunner:
             source_document_groups=source_groups,
             command_line=list(request.command_line),
             overwrite=request.overwrite,
+            expected_source_hashes=(dict(request.snapshot.source_hashes)
+                                    if request.snapshot is not None else None),
         )
         write_iq_curve(
             result,

@@ -85,7 +85,7 @@ def test_interactive_invalid_selection_does_not_run_command(tmp_path):
         input_fn=scripted_input(["invalid", "0"]),
         output_fn=messages.append,
     ) == 0
-    assert "无效选项，请输入 0–4。" in messages
+    assert "无效选项，请输入 0–5。" in messages
 
 
 def test_main_enters_menu_only_without_arguments_on_tty(monkeypatch):

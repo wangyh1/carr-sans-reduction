@@ -308,8 +308,9 @@ class SettingsPage(QWidget):
         changes["absolute_calibration"] = calibration
         try:
             self._store.update_batch(**changes)
-        except (TypeError, ValueError):
-            # The invalid edit stays on screen; the hint explains why.
+        except (TypeError, ValueError) as error:
+            self.refresh()
+            self._hint.setText(str(error))
             self._hint.setStyleSheet("color: #b00020;")
 
     def set_enabled_for_run(self, enabled: bool) -> None:

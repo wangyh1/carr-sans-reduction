@@ -96,6 +96,8 @@ def build_parser() -> argparse.ArgumentParser:
         dest="command",
         required=True,
     )
+    from sans_reduction.app.file_command import add_file_command
+    add_file_command(subparsers)
     reduce_parser = subparsers.add_parser(
         "reduce",
         help="Reduce every measurement declared in one sample-info file",
@@ -530,6 +532,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         if args.command == "reduce":
             reduce_command(args)
+        elif args.command == "reduce-files":
+            from sans_reduction.app.file_command import reduce_files
+            reduce_files(args)
         elif args.command == "calibrate-beam-center":
             calibrate_beam_center_command(args)
         elif args.command == "calibrate-detector-distance":

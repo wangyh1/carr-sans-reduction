@@ -20,11 +20,12 @@ def run_interactive(
         "2": "calculate-transmission",
         "3": "calibrate-beam-center",
         "4": "calibrate-detector-distance",
+        "5": "reduce-files",
     }
     output_fn("CARR SANS 数据规约  |  输入 0 退出")
     output_fn(f"工作目录：{application_directory}")
     while True:
-        output_fn("\n1 批量规约  2 计算透射率  3 标定束心  4 标定样探距  0 退出")
+        output_fn("\n1 旧配置批量规约  2 计算透射率  3 标定束心  4 标定样探距  5 选文件规约  0 退出")
         try:
             selection = input_fn("请选择操作：").strip()
         except (EOFError, KeyboardInterrupt):
@@ -34,7 +35,7 @@ def run_interactive(
             output_fn("已退出。")
             return 0
         if selection not in choices:
-            output_fn("无效选项，请输入 0–4。")
+            output_fn("无效选项，请输入 0–5。")
             continue
 
         try:
@@ -69,6 +70,9 @@ def _prompt_arguments(
         output_fn: Callable[[str], None],
 ) -> list[str]:
     """Collect the common parameters for one existing CLI subcommand."""
+
+    if command == "reduce-files":
+        return _prompt_file_arguments(input_fn)
 
     output_fn("请填写配置路径；按 Enter 使用方括号中的默认值。")
     arguments = [command]
@@ -124,6 +128,40 @@ def _prompt_arguments(
         arguments.extend(("--output", report))
         if _confirm("允许覆盖已有报告", input_fn=input_fn):
             arguments.append("--overwrite")
+    return arguments
+
+
+def _prompt_file_arguments(input_fn: Callable[[str], str]) -> list[str]:
+    """Collect a file task and dispatch it to the shared CLI adapter."""
+    arguments = ["reduce-files"]
+    for flag, label in (("settings", "规约配置文件"), ("sample-name", "样品名"),
+                        ("sample-scattering", "样品散射文件"), ("thickness", "厚度 / mm"),
+                        ("wavelength", "波长 / Å"), ("aperture", "光阑 / mm")):
+        arguments.extend(("--" + flag, input_fn(label + "：").strip().strip('"')))
+    for flag, label in (("mask", "MASK 文件"), ("empty-cell-scattering", "空 Cell 散射"),
+                        ("sample-direct", "样品直射束"), ("empty-cell-direct", "空 Cell 直射束"),
+                        ("air-direct", "空气直射束"), ("attenuator-transmission", "空气直射束衰减片透过率")):
+        value = input_fn(label + "（不需要时留空）：").strip().strip('"')
+        if value:
+            arguments.extend(("--" + flag, value))
+    method = input_fn("束心方法：1 标样环 / 2 直射束 [1]：").strip()
+    if method not in ("", "1", "2"):
+        raise ValueError("束心方法请输入 1 或 2。")
+    arguments.extend(("--center-method", "direct_center" if method == "2" else "ring_center"))
+    arguments.extend(("--center-files", input_fn("束心标定文件：").strip().strip('"')))
+    if method == "2":
+        arguments.extend(("--roi", *input_fn("ROI x最小 x最大 y最小 y最大：").split()))
+    distance = input_fn("样探距方法：1 offset+dtz / 2 标样环 [1]：").strip()
+    if distance == "2":
+        arguments.extend(("--distance-files", input_fn("距离标定文件：").strip().strip('"'),
+                          "--d-spacing", input_fn("参考晶面间距 / Å：").strip()))
+    elif distance in ("", "1"):
+        arguments.extend(("--distance-offset", input_fn("已核准 offset / mm：").strip(),
+                          "--offset-source", input_fn("offset 来源：").strip()))
+    else:
+        raise ValueError("样探距方法请输入 1 或 2。")
+    output = input_fn("输出目录 [output]：").strip().strip('"') or "output"
+    arguments.extend(("--output-dir", output))
     return arguments
 
 
