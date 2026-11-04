@@ -13,8 +13,10 @@ from sans_reduction.models.task import (
 from sans_reduction.models.workflow import (
     ExperimentalConditions, InstrumentConfig, PositionCalibration, SampleInfo,
 )
-from sans_reduction.io import read_ascii_scan, load_workflow_context
-from sans_reduction.io.scan_group import read_scan_group, detector_motor_position_mm
+from sans_reduction.io import (
+    load_workflow_context, read_ascii_scan, read_batch_config, read_instrument_config, read_sample_info,
+)
+from sans_reduction.io.scan_group import read_scan_group, detector_motor_position_mm, resolve_scan_paths
 from sans_reduction.io.workflow_loader import WorkflowContext
 from sans_reduction.reduction.mask import MaskDefinition, compile_valid_pixel_mask
 from sans_reduction.calibration import calibrate_beam_center, calibrate_detector_distance_offset
@@ -230,19 +232,43 @@ def apply_calibration(task: TaskDraft, record: CalibrationRecord,
     return replace(task, measurements=tuple(rows))
 
 
+def _legacy_profile(instrument: InstrumentConfig, path: Union[str, Path]) -> InstrumentProfile:
+    return InstrumentProfile(instrument.detector_shape, instrument.pixel_size_x_mm,
+                             instrument.pixel_size_y_mm, str(Path(path).resolve()), 0,
+                             instrument.instrument_id)
+
+
+def _legacy_measurements(info: SampleInfo, path: Union[str, Path]) -> tuple[MeasurementDraft, ...]:
+    conditions = asdict(info.experimental_conditions)
+    rows = []
+    for measurement in info.measurements:
+        values = asdict(measurement)
+        for role in ROLES:
+            values[role] = resolve_scan_paths(getattr(measurement, role), sample_info_path=path)
+        rows.append(MeasurementDraft(**values, **conditions))
+    return tuple(rows)
+
+
+def import_legacy_instrument(task: TaskDraft, path: Union[str, Path]) -> TaskDraft:
+    """Apply detector parameters and fixed mask from an instrument YAML."""
+    instrument = read_instrument_config(path)
+    compile_valid_pixel_mask(instrument.mask_definition)
+    return replace(task, profile=_legacy_profile(instrument, path),
+                   mask=instrument.mask_definition, mask_path=None)
+
+
+def import_legacy_batch(task: TaskDraft, path: Union[str, Path]) -> TaskDraft:
+    """Apply reduction options from a batch YAML."""
+    return replace(task, options=read_batch_config(path))
+
+
+def import_legacy_sample_info(task: TaskDraft, path: Union[str, Path]) -> TaskDraft:
+    """Replace the measurement table with rows from a sample-information YAML."""
+    return replace(task, measurements=_legacy_measurements(read_sample_info(path), path))
+
+
 def import_legacy(instrument_path: Union[str, Path], batch_path: Union[str, Path],
                   sample_path: Union[str, Path]) -> TaskDraft:
     context = load_workflow_context(instrument_path, batch_path, sample_path)
-    i = context.instrument
-    profile = InstrumentProfile(i.detector_shape, i.pixel_size_x_mm, i.pixel_size_y_mm,
-                                str(Path(instrument_path).resolve()), 0)
-    from sans_reduction.io.scan_group import resolve_scan_paths
-    rows = []
-    for measurement in context.sample_info.measurements:
-        values = asdict(measurement)
-        for role in ROLES:
-            values[role] = tuple(str(p.resolve()) for p in resolve_scan_paths(
-                getattr(measurement, role), sample_info_path=Path(sample_path)))
-        values.update(asdict(context.sample_info.experimental_conditions))
-        rows.append(MeasurementDraft(**values))
-    return TaskDraft(profile, context.batch, tuple(rows), i.mask_definition)
+    return TaskDraft(_legacy_profile(context.instrument, instrument_path), context.batch,
+                     _legacy_measurements(context.sample_info, sample_path), context.instrument.mask_definition)

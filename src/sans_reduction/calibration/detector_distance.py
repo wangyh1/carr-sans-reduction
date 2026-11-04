@@ -17,6 +17,8 @@ from .preprocessing import prepare_calibration_data
 
 
 SILVER_BEHENATE_D_SPACING_ANGSTROM = 58.38
+# AgSt d001 reference: Nyam-Osor et al., J. Phys.: Conf. Ser. 351 (2012) 012024.
+SILVER_STEARATE_D_SPACING_ANGSTROM = 48.68
 _CALIBRATION_METHOD = "fixed_center_single_ring_distance_fit"
 
 
@@ -871,6 +873,7 @@ def _as_non_negative_integer(name: str, value: int) -> int:
 
 __all__ = [
     "SILVER_BEHENATE_D_SPACING_ANGSTROM",
+    "SILVER_STEARATE_D_SPACING_ANGSTROM",
     "DetectorDistanceOffsetCalibrationResult",
     "calibrate_detector_distance_offset",
 ]

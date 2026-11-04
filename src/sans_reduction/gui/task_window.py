@@ -11,15 +11,19 @@ from PySide6.QtWidgets import (
     QPushButton, QLineEdit, QListWidget, QStackedWidget, QTableWidget,
     QTableWidgetItem, QAbstractItemView, QFileDialog, QMessageBox,
     QComboBox, QCheckBox, QPlainTextEdit, QScrollArea,
-    QSplitter, QDockWidget, QProgressBar, QGroupBox,
+    QSplitter, QDockWidget, QProgressBar, QGroupBox, QMenu, QButtonGroup, QRadioButton,
 )
 
 from sans_reduction.models.task import InstrumentProfile, MeasurementDraft, TaskDraft, ROLES
 from sans_reduction.app.tasks import (
-    apply_calibration, run_calibration, freeze_task, import_legacy,
+    apply_calibration, run_calibration, freeze_task,
+    import_legacy_instrument, import_legacy_batch, import_legacy_sample_info,
     mask_definition, mask_digest,
 )
 from sans_reduction.app import BatchRunner, BatchRequest, BatchReport
+from sans_reduction.calibration import (
+    SILVER_BEHENATE_D_SPACING_ANGSTROM, SILVER_STEARATE_D_SPACING_ANGSTROM,
+)
 from sans_reduction.io import read_ascii_scan, read_instrument_config
 from sans_reduction.io.task_config import read_settings, write_settings, read_mask, write_mask, write_document
 from sans_reduction.reduction.mask import compile_valid_pixel_mask
@@ -117,8 +121,18 @@ class MainWindow(QMainWindow):
         self.toolbar = QWidget(self)
         toolbar = QHBoxLayout(self.toolbar)
         for label, callback in (("新建任务", self.new_task), ("读取规约配置", self.load_settings),
-                                ("保存规约配置", self.save_settings), ("导入旧三 YAML", self.load_legacy)):
+                                ("保存规约配置", self.save_settings)):
             toolbar.addWidget(self.button(label, callback))
+        legacy_button = QPushButton("导入旧版 YAML", self.toolbar)
+        legacy_menu = QMenu(legacy_button)
+        for label, importer in (("仪器配置", import_legacy_instrument),
+                                ("批次配置", import_legacy_batch),
+                                ("样品信息（替换测量表）", import_legacy_sample_info)):
+            action = legacy_menu.addAction(label)
+            action.triggered.connect(
+                lambda checked=False, label=label, importer=importer: self.load_legacy(label, importer))
+        legacy_button.setMenu(legacy_menu)
+        toolbar.addWidget(legacy_button)
         toolbar.addStretch()
         self.config_label = QLabel("参数未保存", self)
         toolbar.addWidget(self.config_label)
@@ -314,11 +328,11 @@ class MainWindow(QMainWindow):
         for key, label in (("roi", "直射束 ROI：x最小,x最大,y最小,y最大"),
                            ("radius", "环半径范围 / mm（可留空自动搜索）"),
                            ("d", "参考晶面间距 / Å（距离环法必填）"),
-                           ("order", "环级次"), ("offset", "已核准 offset / mm"), ("source", "offset 来源")):
-            edit = QLineEdit("1" if key == "order" else "", self)
+                           ("offset", "已核准 offset / mm"), ("source", "offset 来源")):
+            edit = QLineEdit(self)
             edit.textChanged.connect(self.invalidate_candidate)
             self.cal_parameters[key] = edit
-            form.addRow(label, edit)
+            form.addRow(label, self.build_d_spacing_row(edit) if key == "d" else edit)
         layout.addLayout(form)
         hint = QLabel("直射束法使用 ROI 内原始计数质心：需完整、未饱和、背景可忽略的束斑。统计误差不含背景或遮挡偏差。", self)
         hint.setWordWrap(True)
@@ -341,6 +355,38 @@ class MainWindow(QMainWindow):
         self.update_calibration_fields()
         return page
 
+    def build_d_spacing_row(self, edit):
+        row = QWidget(self)
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(edit, 1)
+        self.d_spacing_presets = QButtonGroup(row)
+        for label, spacing in (
+                ("山嵛酸银 AgBh", SILVER_BEHENATE_D_SPACING_ANGSTROM),
+                ("硬脂酸银 AgSt", SILVER_STEARATE_D_SPACING_ANGSTROM)):
+            button = QRadioButton(label, row)
+            button.setToolTip(f"d₀₀₁ = {spacing} Å")
+            button.clicked.connect(lambda checked, spacing=spacing: edit.setText(str(spacing)))
+            self.d_spacing_presets.addButton(button)
+            layout.addWidget(button)
+        edit.textEdited.connect(self.clear_d_spacing_preset)
+        order = QLineEdit("1", row)
+        order.setMaximumWidth(72)
+        order.textChanged.connect(self.invalidate_candidate)
+        self.cal_parameters["order"] = order
+        order_label = QLabel("环级次", row)
+        order_label.setBuddy(order)
+        layout.addWidget(order_label)
+        layout.addWidget(order)
+        return row
+
+    def clear_d_spacing_preset(self):
+        button = self.d_spacing_presets.checkedButton()
+        if button is not None:
+            self.d_spacing_presets.setExclusive(False)
+            button.setChecked(False)
+            self.d_spacing_presets.setExclusive(True)
+
     def update_calibration_fields(self, *args):
         method = self.method.currentData()
         for key, edit in self.cal_parameters.items():
@@ -348,6 +394,8 @@ class MainWindow(QMainWindow):
                             or (key == "radius" and method.startswith("ring"))
                             or (key in ("d", "order") and method == "ring_distance")
                             or (key in ("offset", "source") and method == "offset_plus_dtz"))
+        for button in self.d_spacing_presets.buttons():
+            button.setEnabled(method == "ring_distance")
         self.cal_normalization.setEnabled(method.startswith("ring"))
 
     def new_task(self):
@@ -480,14 +528,22 @@ class MainWindow(QMainWindow):
             self.start_job(lambda job: write_settings(task.profile, task.options, path, overwrite=True),
                            lambda result: self.config_label.setText(Path(result).name))
 
-    def load_legacy(self):
-        paths = []
-        for label in ("仪器配置", "批次配置", "样品信息"):
-            path, _ = QFileDialog.getOpenFileName(self, label, "", "YAML (*.yaml *.yml)")
-            if not path:
-                return
-            paths.append(path)
-        self.start_job(lambda job: import_legacy(*paths), self.store.set_task)
+    def load_legacy(self, label, importer):
+        path, _ = QFileDialog.getOpenFileName(self, f"导入旧版{label}", "", "YAML (*.yaml *.yml)")
+        if not path:
+            return
+        task = self.store.task
+
+        def completed(updated):
+            if updated.measurements != task.measurements:
+                self._states.clear()
+                self.sample_view.clear()
+            if updated.profile != task.profile or updated.options != task.options:
+                self.config_label.setText("参数未保存")
+            self.store.set_task(updated)
+            self.status.setText(f"已导入旧版{label}：{Path(path).name}")
+
+        self.start_job(lambda job: importer(task, path), completed)
 
     def load_mask(self):
         path, _ = QFileDialog.getOpenFileName(self, "独立 MASK", "", "YAML (*.yaml *.yml)")

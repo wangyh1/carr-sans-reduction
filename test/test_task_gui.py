@@ -6,9 +6,10 @@ from dataclasses import replace
 import time
 import pytest
 pytest.importorskip("PySide6")
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QPushButton
 from sans_reduction.gui.task_window import MainWindow
 from sans_reduction.io.task_config import write_settings
+from test_batch_cli import enable_absolute_calibration, make_workflow_files
 from test_tasks import ready_task
 
 
@@ -67,6 +68,58 @@ def test_load_settings_reports_completion(window, tmp_path, monkeypatch):
     assert window.options_page.q_bin_count.value() == 128
     assert window.toolbar.isEnabled()
     assert window.status.text() == f"已读取规约配置：{path.name}"
+
+
+@pytest.mark.parametrize("first", [0, 1, 2])
+def test_import_legacy_yaml_in_any_order(window, tmp_path, monkeypatch, first):
+    paths = make_workflow_files(tmp_path)
+    _, batch_path, sample_path = paths
+    enable_absolute_calibration(batch_path)
+    sample_path.write_text(
+        sample_path.read_text(encoding="utf-8")
+        .replace("[sample.txt]", "[123]")
+        .replace("    air_direct_attenuator_transmission: 1.0\n", ""),
+        encoding="utf-8",
+    )
+    (tmp_path / "sample.txt").rename(tmp_path / "123.txt")
+    button = next(button for button in window.toolbar.findChildren(QPushButton)
+                  if button.text() == "导入旧版 YAML")
+    actions = button.menu().actions()
+    assert [action.text() for action in actions] == ["仪器配置", "批次配置", "样品信息（替换测量表）"]
+
+    dialogs = []
+
+    def choose_file(parent, title, *args):
+        dialogs.append(title)
+        return str(paths[index]), ""
+
+    monkeypatch.setattr("sans_reduction.gui.task_window.QFileDialog.getOpenFileName", choose_file)
+    for index in (first, (first + 1) % 3, (first + 2) % 3):
+        previous = window.store.task
+        dialogs.clear()
+        actions[index].trigger()
+        wait_job(window)
+        task = window.store.task
+        assert dialogs == [f"导入旧版{actions[index].text()}"]
+        assert window.status.text().endswith(paths[index].name)
+        if index == 0:
+            assert task.profile.detector_shape == (16, 16)
+            assert task.mask.regions[0].name == "top-left"
+        else:
+            assert (task.profile, task.mask, task.mask_path) == (previous.profile, previous.mask, previous.mask_path)
+        if index == 1:
+            assert task.options.absolute_calibration.enabled
+            assert window.options_page.q_bin_count.value() == 2
+        else:
+            assert task.options == previous.options
+        if index == 2:
+            row, = task.measurements
+            assert row.sample_scattering == (str(tmp_path / "123.txt"),)
+            assert row.wavelength_angstrom == 6
+            assert row.air_direct_attenuator_transmission is None
+            assert row.center is row.distance is None
+        else:
+            assert task.measurements == previous.measurements
 
 
 def test_worker_failure_and_invalid_parameter_reversion(window, tmp_path):
