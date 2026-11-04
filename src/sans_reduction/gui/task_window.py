@@ -466,7 +466,9 @@ class MainWindow(QMainWindow):
 
     def _loaded_settings(self, values, path):
         self.store.set_task(replace(self.store.task, profile=values[0], options=values[1]))
-        self.config_label.setText(Path(path).name)
+        name = Path(path).name
+        self.config_label.setText(name)
+        self.status.setText(f"已读取规约配置：{name}")
 
     def save_settings(self):
         if self.store.task.profile is None:

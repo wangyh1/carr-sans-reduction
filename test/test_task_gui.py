@@ -8,6 +8,7 @@ import pytest
 pytest.importorskip("PySide6")
 from PySide6.QtWidgets import QApplication
 from sans_reduction.gui.task_window import MainWindow
+from sans_reduction.io.task_config import write_settings
 from test_tasks import ready_task
 
 
@@ -48,6 +49,24 @@ def test_empty_task_and_unsaved_edits(window, tmp_path):
     outcome = next(iter(window.results_page._outcomes.values()))
     assert outcome.result.config.q_bin_count == 6
     assert window.store.task.options.q_bin_count == 6
+
+
+def test_load_settings_reports_completion(window, tmp_path, monkeypatch):
+    task = ready_task(tmp_path)
+    options = replace(task.options, q_bin_count=128)
+    path = write_settings(task.profile, options, tmp_path / "settings.yaml")
+    monkeypatch.setattr(
+        "sans_reduction.gui.task_window.QFileDialog.getOpenFileName",
+        lambda *args: (str(path), ""),
+    )
+
+    window.load_settings()
+    wait_job(window)
+
+    assert window.store.task.profile == task.profile
+    assert window.options_page.q_bin_count.value() == 128
+    assert window.toolbar.isEnabled()
+    assert window.status.text() == f"已读取规约配置：{path.name}"
 
 
 def test_worker_failure_and_invalid_parameter_reversion(window, tmp_path):
