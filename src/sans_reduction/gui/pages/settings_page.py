@@ -3,8 +3,10 @@
 from dataclasses import replace
 from typing import Any, Optional
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QPointF, Qt
+from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import (
+    QAbstractScrollArea,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
@@ -12,6 +14,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -154,6 +157,28 @@ class SettingsPage(QWidget):
         self.q_max_auto.stateChanged.connect(self._on_auto_toggled)
 
         store.batch_changed.connect(self.refresh)
+        for widget_type in (QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit):
+            for widget in self.findChildren(widget_type):
+                widget.installEventFilter(self)
+
+    def eventFilter(self, watched, event) -> bool:
+        if event.type() == QEvent.Type.Wheel:
+            event.ignore()
+            ancestor = watched.parentWidget()
+            while ancestor is not None:
+                if isinstance(ancestor, QAbstractScrollArea):
+                    viewport = ancestor.viewport()
+                    forwarded = QWheelEvent(
+                        QPointF(viewport.mapFromGlobal(event.globalPosition().toPoint())),
+                        event.globalPosition(), event.pixelDelta(), event.angleDelta(),
+                        event.buttons(), event.modifiers(), event.phase(), event.inverted(),
+                        event.source(), event.pointingDevice(),
+                    )
+                    QCoreApplication.sendEvent(viewport, forwarded)
+                    break
+                ancestor = ancestor.parentWidget()
+            return True
+        return super().eventFilter(watched, event)
 
     def _double_spin(
             self,

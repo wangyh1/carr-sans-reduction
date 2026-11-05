@@ -4,6 +4,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from dataclasses import replace
 import time
+import numpy as np
 import pytest
 pytest.importorskip("PySide6")
 from PySide6.QtWidgets import QApplication, QPushButton
@@ -50,6 +51,68 @@ def test_empty_task_and_unsaved_edits(window, tmp_path):
     outcome = next(iter(window.results_page._outcomes.values()))
     assert outcome.result.config.q_bin_count == 6
     assert window.store.task.options.q_bin_count == 6
+    details = window.results_page.details.toPlainText()
+    assert str(outcome.user_output) in details
+    assert str(outcome.snapshot_output) in details
+    assert "归一化" in details and "束心" in details
+    assert "source_sha256" not in details
+
+
+@pytest.mark.parametrize("values", [
+    [[1., 10.], [100., 1000.]], [[-100., 0.], [1., 10.]],
+    [[0., 0.], [0., 0.]], [[2., 3.], [5., 8.]],
+])
+def test_detector_display_scales_preserve_values(window, values):
+    from matplotlib.colors import Normalize
+    data = np.array(values)
+    original = data.copy()
+    view = window.sample_view
+    view.set_detector_data(data, title="display")
+    ticks = np.array(view._colorbar.get_ticks())
+    assert ticks.size
+    nonzero = np.abs(ticks[ticks != 0])
+    np.testing.assert_allclose(np.log10(nonzero), np.round(np.log10(nonzero)))
+    np.testing.assert_array_equal(view._image.get_array(), original)
+    view.colormap.setCurrentText("magma")
+    assert view._image.get_cmap().name == "magma"
+    view.intensity_scale.setCurrentText("线性")
+    assert type(view._image.norm) is Normalize
+    np.testing.assert_array_equal(view._image.get_array(), original)
+    np.testing.assert_array_equal(data, original)
+    view.clear()
+    view.colormap.setCurrentText("viridis")
+    assert view._image is None
+
+
+def test_detector_layout_and_calibration_summary(window, tmp_path):
+    task = ready_task(tmp_path)
+    window.store.set_task(task)
+    window.table.selectRow(0)
+    window._candidate_revision = window.store.revision
+    window.cal_view.set_detector_data(np.ones((16, 16)))
+    window.show_calibration(task.measurements[0].center)
+    assert "束心 (x, y)" in window.cal_report.toPlainText()
+    assert "dependencies" not in window.cal_report.toPlainText()
+    assert len(window.cal_view._figure.axes) == len(window.mask_view._figure.axes) == 1
+    for index, view in ((0, window.sample_view), (1, window.cal_view)):
+        window.nav.setCurrentRow(index)
+        window.show()
+        QApplication.processEvents()
+        canvas = view._canvas.geometry()
+        area = view._plot_area.rect()
+        assert canvas.width() / canvas.height() == pytest.approx(
+            1.05 if view is window.cal_view else 1.2, abs=.02)
+        assert abs(canvas.center().x() - area.center().x()) <= 1
+        assert abs(canvas.center().y() - area.center().y()) <= 1
+        assert view.width() / view.height() == pytest.approx(view.aspect_ratio, abs=.02)
+        splitter = view.parentWidget()
+        position = splitter.sizes()[0]
+        splitter.moveSplitter(position - 70 if index == 1 else position + 70, 1)
+        QApplication.processEvents()
+        assert view.width() / view.height() == pytest.approx(view.aspect_ratio, abs=.02)
+        window.resize(1150, 800)
+        QApplication.processEvents()
+        assert view.width() / view.height() == pytest.approx(view.aspect_ratio, abs=.02)
 
 
 def test_load_settings_reports_completion(window, tmp_path, monkeypatch):

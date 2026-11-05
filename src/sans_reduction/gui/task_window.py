@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
     QPushButton, QLineEdit, QListWidget, QStackedWidget, QTableWidget,
     QTableWidgetItem, QAbstractItemView, QFileDialog, QMessageBox,
     QComboBox, QCheckBox, QPlainTextEdit, QScrollArea,
-    QSplitter, QDockWidget, QProgressBar, QGroupBox, QMenu, QButtonGroup, QRadioButton,
+    QDockWidget, QProgressBar, QGroupBox, QMenu, QButtonGroup, QRadioButton,
 )
 
 from sans_reduction.models.task import InstrumentProfile, MeasurementDraft, TaskDraft, ROLES
@@ -29,7 +29,7 @@ from sans_reduction.io.task_config import read_settings, write_settings, read_ma
 from sans_reduction.reduction.mask import compile_valid_pixel_mask
 from sans_reduction.gui.pages.settings_page import SettingsPage
 from sans_reduction.gui.pages.results_page import ResultsPage
-from sans_reduction.gui.widgets.detector_view import DetectorView
+from sans_reduction.gui.widgets.detector_view import DetectorView, DetectorSplitter
 from sans_reduction.gui.workers.log_bridge import QtLogHandler
 import logging
 
@@ -256,13 +256,11 @@ class MainWindow(QMainWindow):
             row.addWidget(self.button("清空", lambda checked=False, role=role: self.clear_scans(role)))
             form.addRow(ROLE_LABELS[role], row)
         form.addRow(self.button("将实验条件和厚度应用到所选测量", self.apply_shared_fields))
-        splitter = QSplitter(self)
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
         scroll.setWidget(details)
-        splitter.addWidget(scroll)
-        self.sample_view = DetectorView(self)
-        splitter.addWidget(self.sample_view)
+        self.sample_view = DetectorView(self, controls=True)
+        splitter = DetectorSplitter(self.sample_view, scroll, parent=self)
         layout.addWidget(splitter, 3)
         return page
 
@@ -299,8 +297,8 @@ class MainWindow(QMainWindow):
         self.mask_summary = QLabel(self)
         self.mask_summary.setWordWrap(True)
         layout.addWidget(self.mask_summary)
-        layout.addWidget(QLabel("固定 MASK 的矩形坐标为零起始且包含两端；自动束挡阴影在规约后于结果页查看。"))
-        self.mask_view = DetectorView(self)
+        layout.addWidget(QLabel("固定 MASK 的矩形坐标为零起始且包含两端；最终 MASK 和束挡阴影保存在规约快照中。"))
+        self.mask_view = DetectorView(self, colorbar=False)
         layout.addWidget(self.mask_view, 1)
         return page
 
@@ -344,12 +342,10 @@ class MainWindow(QMainWindow):
         controls.addWidget(self.apply_button)
         controls.addWidget(self.button("导出标定报告", self.export_calibration))
         layout.addLayout(controls)
-        splitter = QSplitter(self)
-        self.cal_view = DetectorView(self)
-        splitter.addWidget(self.cal_view)
+        self.cal_view = DetectorView(self, colorbar=False)
         self.cal_report = QPlainTextEdit(self)
         self.cal_report.setReadOnly(True)
-        splitter.addWidget(self.cal_report)
+        splitter = DetectorSplitter(self.cal_view, self.cal_report, detector_first=True, parent=self)
         layout.addWidget(splitter, 1)
         self.method.currentIndexChanged.connect(self.update_calibration_fields)
         self.update_calibration_fields()
@@ -489,7 +485,7 @@ class MainWindow(QMainWindow):
             self.error(error)
 
     def show_sample(self, scan):
-        self.sample_view.set_detector_data(scan.detector_data, title=scan.scan_id)
+        self.sample_view.set_detector_data(scan.detector_data, title=scan.scan_id, unit="counts")
         if self.store.task.profile is None:
             self.profile_fields["height"].setText(str(scan.detector_shape[0]))
             self.profile_fields["width"].setText(str(scan.detector_shape[1]))
@@ -622,8 +618,30 @@ class MainWindow(QMainWindow):
     def show_calibration(self, record):
         self._candidate = record
         report = json.loads(record.report_json)
-        self.cal_report.setPlainText(f"结果：{record.values}\n适用 dtz：{record.motor_position_mm} mm\n\n"
-                                     + json.dumps(report, ensure_ascii=False, indent=2))
+        methods = dict(direct_center="直射束质心", ring_center="标样环束心",
+                       ring_distance="标样环样探距", offset_plus_dtz="offset + dtz")
+        lines = [f"方法  {methods.get(record.method, record.method)}", f"适用 dtz  {record.motor_position_mm} mm"]
+        if record.kind == "center":
+            lines.append(f"束心 (x, y)  ({record.values[0]:.4f}, {record.values[1]:.4f}) pixel")
+            errors = report.get("beam_center", report)
+            if "standard_error_x_pixel" in errors:
+                lines.append(f"统计标准误差 (x, y)  ({errors['standard_error_x_pixel']:.4g}, "
+                             f"{errors['standard_error_y_pixel']:.4g}) pixel")
+        else:
+            lines.append(f"样探距  {record.values[0]:.4f} mm")
+            lines.append(f"offset  {record.values[0] - record.motor_position_mm:.4f} mm")
+            calibration = report.get("calibration", {})
+            if "statistical_standard_error_mm" in calibration:
+                lines.append(f"统计标准误差  {calibration['statistical_standard_error_mm']:.4g} mm")
+            reference = report.get("reference", {})
+            if reference:
+                lines.append(f"参考间距  {reference['d_spacing_angstrom']:g} Å    "
+                             f"环级次  {reference['ring_order']}")
+        ring = report.get("ring_fit", {})
+        if ring:
+            lines.append(f"环半径  {ring['radius_mm']:.4f} mm    "
+                         f"峰信噪比  {ring['peak_signal_to_noise']:.3g}")
+        self.cal_report.setPlainText("\n".join(lines))
         if record.kind == "center":
             self.cal_view.show_geometry(record.values, report.get("ring_fit", {}).get("radius_mm"),
                                         (record.profile.pixel_size_x_mm, record.profile.pixel_size_y_mm))

@@ -1,11 +1,8 @@
 """Result page: I(q) curves of the measurements written in this session."""
 
-from dataclasses import asdict
-import json
 from pathlib import Path
 from typing import Optional
 
-import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -14,16 +11,12 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QSplitter,
-    QTableWidget,
-    QTableWidgetItem,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
     QPlainTextEdit,
-    QComboBox,
 )
-from sans_reduction.gui.widgets.detector_view import DetectorView
 
 from sans_reduction.app import BatchReport
 from sans_reduction.io.iq_writer import write_iq_curve
@@ -57,14 +50,6 @@ class ResultsPage(QWidget):
         self.export_button.clicked.connect(self._export_curve)
         self.export_button.setEnabled(False)
 
-        self.table = QTableWidget(0, 4, self)
-        self.table.setHorizontalHeaderLabels(
-            ["Q (1/angstrom)", "I(Q)", "dI(Q)", "有效像素数"],
-        )
-        self.table.setEditTriggers(
-            QTableWidget.EditTrigger.NoEditTriggers
-        )
-
         toolbar = QHBoxLayout()
         toolbar.addWidget(self.log_scale)
         toolbar.addStretch(1)
@@ -74,23 +59,18 @@ class ResultsPage(QWidget):
         right_layout = QVBoxLayout(right)
         right_layout.setContentsMargins(0, 0, 0, 0)
         right_layout.addLayout(toolbar)
-        right_layout.addWidget(self.canvas, 3)
-        right_layout.addWidget(self.table, 1)
-        self.image_stage = QComboBox(self)
-        self.image_stage.addItems(["规约后二维强度", "原始计数", "固定 MASK", "最终 MASK", "束挡阴影"])
-        self.image_stage.currentIndexChanged.connect(self._on_selection_changed)
-        right_layout.addWidget(self.image_stage)
-        self.detector = DetectorView(self)
-        right_layout.addWidget(self.detector, 2)
+        right_layout.addWidget(self.canvas, 1)
         self.details = QPlainTextEdit(self)
         self.details.setReadOnly(True)
-        self.details.setMaximumHeight(130)
+        self.details.setMaximumHeight(150)
+
         right_layout.addWidget(self.details)
 
         splitter = QSplitter(Qt.Orientation.Horizontal, self)
         splitter.addWidget(self.tree)
         splitter.addWidget(right)
         splitter.setStretchFactor(1, 1)
+        splitter.setSizes([200, 1000])
 
         self._empty = QLabel(
             "完成一次规约后，这里会列出每条测量的 I(q) 曲线。",
@@ -136,43 +116,27 @@ class ResultsPage(QWidget):
                      self._curves[label][1])
                 )
         self.canvas.set_curves(selected)
-        self._fill_table(selected)
         items = self.tree.selectedItems()
-        if items:
-            label = items[0].data(0, Qt.ItemDataRole.UserRole)
-            outcome = self._outcomes[label]
-            result = outcome.result
-            stage = self.image_stage.currentIndex()
-            images = (result.reduced_intensity, result.raw_counts,
-                      result.configured_valid_pixel_mask.astype(float), result.valid_pixel_mask.astype(float),
-                      (result.configured_valid_pixel_mask & ~result.valid_pixel_mask).astype(float))
-            self.detector.set_detector_data(images[stage], mask=~result.valid_pixel_mask if stage < 2 else None,
-                                            title=self.image_stage.currentText())
-            self.details.setPlainText(f"曲线：{outcome.user_output}\n快照：{outcome.snapshot_output}\n"
-                                       f"完成：{result.completed_at}\n单位：{result.iq_curve.intensity_unit}\n"
-                                       + json.dumps(asdict(result.config), ensure_ascii=False, indent=2)
-                                       + "\n来源与标定：\n" + str(result.iq_curve.metadata))
-
-    def _fill_table(self, selected) -> None:
-        self.table.setRowCount(0)
-        if not selected:
+        if not items:
+            self.details.clear()
             return
-        curve = selected[0][1]
-        q = np.asarray(curve.q)
-        intensity = np.asarray(curve.intensity)
-        uncertainty = np.asarray(curve.uncertainty)
-        n_pixels = np.asarray(curve.n_pixels)
-        self.table.setRowCount(len(q))
-        for row in range(len(q)):
-            for column, values in enumerate(
-                (q, intensity, uncertainty, n_pixels)
-            ):
-                text = (
-                    f"{values[row]:.6g}"
-                    if column < 3
-                    else f"{int(values[row])}"
-                )
-                self.table.setItem(row, column, QTableWidgetItem(text))
+        label = items[0].data(0, Qt.ItemDataRole.UserRole)
+        outcome = self._outcomes[label]
+        result = outcome.result
+        config = result.config
+        corrections = ["相对立体角"] + [label for key, label in (
+            ("apply_transmission", "透射率"), ("subtract_empty_cell", "空 Cell 扣除"),
+            ("apply_thickness", "厚度归一化"), ("apply_absolute_calibration", "绝对标定"),
+        ) if getattr(config, key)]
+        curve = result.iq_curve
+        self.details.setPlainText(
+            f"样品  {outcome.measurement.sample_name}    完成  {result.completed_at}\n"
+            f"波长  {config.wavelength_angstrom:g} Å    样探距  {config.detector_distance_mm:.4f} mm    "
+            f"束心  ({config.beam_center_x_pixel:.4f}, {config.beam_center_y_pixel:.4f}) pixel\n"
+            f"归一化  {config.normalization_mode}    校正  {'、'.join(corrections)}\n"
+            f"Q  {curve.q[0]:.5g} – {curve.q[-1]:.5g} Å⁻¹    点数  {len(curve.q)}    "
+            f"强度单位  {curve.intensity_unit}\n"
+            f"曲线  {outcome.user_output}\n快照  {outcome.snapshot_output}")
 
     def _on_log_toggled(self) -> None:
         self.canvas.set_log_scale(self.log_scale.isChecked())
