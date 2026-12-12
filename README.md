@@ -17,11 +17,15 @@ python -m pip install -e .
 
 ## 图形界面与文件选择
 
+Windows 安装 GUI 依赖后，双击项目根目录的 [sans-reduction.bat](sans-reduction.bat) 即可打开工作台。脚本优先使用项目的 `.venv`，也可使用命令行中的 `python`。
+
+也可在已安装 GUI 依赖的环境中运行以下命令，或运行 `sans-reduce-gui`。
+
 ```powershell
 python -m sans_reduction.gui
 ```
 
-也可运行安装后的 `sans-reduce-gui`。界面按“测量、几何标定、MASK、规约设置、结果”组织：
+工作台按“测量、几何标定、MASK、规约设置、结果”组织：
 
 1. 添加测量，手动选择样品及所需参考扫描，填写样品名、厚度、波长和光阑。
 2. 在规约设置中确认探测器尺寸、像素尺寸及其来源；按需加载独立 MASK。
@@ -33,6 +37,23 @@ python -m sans_reduction.gui
 工作台的“导入旧版 YAML”菜单可按任意顺序分别导入仪器配置、批次配置和样品信息。仪器配置更新探测器参数和固定 MASK，批次配置更新规约选项，样品信息替换测量表。导入的测量需在当前任务完成标定。也可在 MASK 页单独导入仪器 YAML 中的 MASK 并导出为独立文件。
 
 详细操作、MASK 示例、条件输入和自测步骤见[工作台使用说明](docs/task-workflow.md)。命令行 `reduce-files` 和交互菜单的“选文件规约”也使用同一任务、标定与执行逻辑；参数见 `sans-reduce reduce-files --help`。
+
+### 分享 GUI 源码
+
+保留目录结构，提供 `src/sans_reduction/`、`pyproject.toml`、`README.md`、`LICENSE` 和 `sans-reduction.bat`。接收方使用 Python 3.9 或以上版本，在解压后的根目录执行一次安装，然后双击启动脚本。
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install ".[gui]"
+```
+
+如需复现实验，再附上对应的 YAML、原始扫描及标定扫描。旧版 YAML 模板可从 `config/` 选取。测量导出 YAML 保存扫描路径，请让路径指向接收方可访问的文件。
+
+### Windows 便携版
+
+将便携版 ZIP 完整解压到路径较短的可写目录，打开解压后的 `sans-reduce-gui` 文件夹，双击 `sans-reduce-gui.exe`。包内包含 Python 和 GUI 依赖，默认输出目录为程序旁的 `output`。
+
+维护者可在具备 PyInstaller、Hatchling、pytest 和 GUI 依赖的 Windows 构建环境运行 `.\scripts\build_release.ps1 -Gui`。脚本测试后将 ZIP 写入 `release/<版本>-gui/`。
 
 ## 兼容入口：三份 YAML 批量规约
 

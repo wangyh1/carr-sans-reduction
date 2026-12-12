@@ -25,7 +25,9 @@ from sans_reduction.calibration import (
     SILVER_BEHENATE_D_SPACING_ANGSTROM, SILVER_STEARATE_D_SPACING_ANGSTROM,
 )
 from sans_reduction.io import read_ascii_scan, read_instrument_config
-from sans_reduction.io.task_config import read_settings, write_settings, read_mask, write_mask, write_document
+from sans_reduction.io.task_config import (
+    read_measurements, write_measurements, read_settings, write_settings, read_mask, write_mask, write_document,
+)
 from sans_reduction.reduction.mask import compile_valid_pixel_mask
 from sans_reduction.gui.pages.settings_page import SettingsPage
 from sans_reduction.gui.pages.results_page import ResultsPage
@@ -221,7 +223,8 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(page)
         actions = QHBoxLayout()
         for text, fn in (("添加测量", self.add_measurement), ("复制所选属性", self.copy_measurement),
-                         ("移除所选", self.remove_measurements), ("查看样品数据", self.preview_sample)):
+                         ("移除所选", self.remove_measurements), ("查看样品数据", self.preview_sample),
+                         ("导入测量…", self.import_measurements), ("导出测量…", self.export_measurements)):
             actions.addWidget(self.button(text, fn))
         actions.addStretch()
         layout.addLayout(actions)
@@ -419,10 +422,17 @@ class MainWindow(QMainWindow):
     def copy_measurement(self):
         try:
             source = self.current_row()
-            row = MeasurementDraft(sample_name=source.sample_name + "_copy",
-                                   sample_thickness_mm=source.sample_thickness_mm,
-                                   wavelength_angstrom=source.wavelength_angstrom,
-                                   sample_aperture_diameter_mm=source.sample_aperture_diameter_mm)
+            row = MeasurementDraft(
+                sample_name=source.sample_name + "_copy",
+                sample_thickness_mm=source.sample_thickness_mm,
+                wavelength_angstrom=source.wavelength_angstrom,
+                sample_aperture_diameter_mm=source.sample_aperture_diameter_mm,
+                air_direct_attenuator_transmission=source.air_direct_attenuator_transmission,
+                air_direct_attenuator_relative_standard_uncertainty=(
+                    source.air_direct_attenuator_relative_standard_uncertainty
+                ),
+                **{role: getattr(source, role) for role in ROLES},
+            )
             self.store.set_task(replace(self.store.task, measurements=(*self.store.task.measurements, row)))
             self.table.selectRow(len(self.store.task.measurements) - 1)
         except ValueError as error:
@@ -431,6 +441,48 @@ class MainWindow(QMainWindow):
     def remove_measurements(self):
         ids = set(self.selected_ids())
         self.store.set_task(replace(self.store.task, measurements=tuple(r for r in self.store.task.measurements if r.id not in ids)))
+
+    def import_measurements(self):
+        path, _ = QFileDialog.getOpenFileName(self, "导入测量", "", "YAML (*.yaml *.yml)")
+        if not path:
+            return
+
+        def completed(rows):
+            if self._job.cancel.is_set():
+                self.status.setText("已取消导入测量。")
+                return
+            task = self.store.task
+            self.store.set_task(replace(task, measurements=(*task.measurements, *rows)))
+            self.sample_view.clear()
+            self.table.selectRow(len(task.measurements))
+            self.status.setText(f"已导入 {len(rows)} 条测量：{Path(path).name}")
+
+        self.start_job(lambda job: read_measurements(path), completed)
+
+    def export_measurements(self):
+        selected = set(self.selected_ids())
+        rows = tuple(row for row in self.store.task.measurements if not selected or row.id in selected)
+        if not rows:
+            self.error("没有可导出的测量。")
+            return
+        filename, _ = QFileDialog.getSaveFileName(
+            self, "导出测量", "measurements.yaml", "YAML (*.yaml *.yml)",
+            options=QFileDialog.Option.DontConfirmOverwrite,
+        )
+        if not filename:
+            return
+        path = Path(filename)
+        if not path.suffix:
+            path = path.with_suffix(".yaml")
+        overwrite = path.exists()
+        if overwrite and QMessageBox.question(
+                self, "替换测量文件", f"是否替换已有文件？\n{path}",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        self.start_job(lambda job: write_measurements(rows, path, overwrite=overwrite),
+                       lambda saved: self.status.setText(f"已导出 {len(rows)} 条测量：{saved.name}"))
 
     def edit_details(self):
         if self._refreshing:

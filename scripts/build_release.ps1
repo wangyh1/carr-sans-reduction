@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Build and verify a Windows one-folder release under release/<version>/.
+Build and verify a Windows one-folder release. Use -Gui for a portable GUI ZIP.
 
 .DESCRIPTION
 Run from any directory. The project environment must already contain
@@ -14,11 +14,15 @@ PyInstaller work files and cache stay under the repository's release folder.
 
 .EXAMPLE
 .\scripts\build_release.ps1 -Python .venv\Scripts\python.exe
+
+.EXAMPLE
+.\scripts\build_release.ps1 -Gui
 #>
 
 [CmdletBinding()]
 param(
-    [string]$Python = ".venv\Scripts\python.exe"
+    [string]$Python = ".venv\Scripts\python.exe",
+    [switch]$Gui
 )
 
 Set-StrictMode -Version Latest
@@ -48,16 +52,19 @@ if (-not (Test-Path -LiteralPath $pythonPath -PathType Leaf)) {
 $pythonPath = (Resolve-Path -LiteralPath $pythonPath).Path
 
 $releaseRoot = Join-Path $projectRoot "release"
-$versionRoot = Join-Path $releaseRoot $packageVersion
+$bundleName = if ($Gui) { "sans-reduce-gui" } else { "sans-reduce" }
+$releaseName = if ($Gui) { "$packageVersion-gui" } else { $packageVersion }
+$versionRoot = Join-Path $releaseRoot $releaseName
 if (Test-Path -LiteralPath $versionRoot) {
     throw "Release output already exists; refusing to overwrite: $versionRoot"
 }
 
 $buildRoot = Join-Path $releaseRoot (
-    ".build-$packageVersion-" + (Get-Date -Format "yyyyMMdd-HHmmss")
+    ".build-$releaseName-" + (Get-Date -Format "yyyyMMdd-HHmmss")
 )
-$specFile = Join-Path $PSScriptRoot "sans-reduce.spec"
+$specFile = Join-Path $PSScriptRoot "$bundleName.spec"
 $previousPyInstallerConfigDir = $env:PYINSTALLER_CONFIG_DIR
+$previousQtPlatform = $env:QT_QPA_PLATFORM
 New-Item -ItemType Directory -Path $releaseRoot -Force -ErrorAction Stop | Out-Null
 New-Item -ItemType Directory -Path $buildRoot -ErrorAction Stop | Out-Null
 
@@ -88,8 +95,8 @@ try {
         throw "PyInstaller failed; inspect $buildRoot."
     }
 
-    $bundleRoot = Join-Path $versionRoot "sans-reduce"
-    $executable = Join-Path $bundleRoot "sans-reduce.exe"
+    $bundleRoot = Join-Path $versionRoot $bundleName
+    $executable = Join-Path $bundleRoot "$bundleName.exe"
     if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
         throw "Bundled executable not found: $executable"
     }
@@ -109,9 +116,27 @@ try {
     Copy-Item -LiteralPath (Join-Path $projectRoot "README.md") `
         -Destination $bundleRoot -ErrorAction Stop
 
-    & $executable --help | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        throw "Bundled executable failed its --help smoke test."
+    if ($Gui) {
+        $env:QT_QPA_PLATFORM = "offscreen"
+        $smokeLog = Join-Path $buildRoot "gui-selftest.log"
+        $smoke = Start-Process -FilePath $executable -WindowStyle Hidden -Wait -PassThru `
+            -ArgumentList ('--selftest --log-file "{0}"' -f $smokeLog) -WorkingDirectory $buildRoot
+        if ($smoke.ExitCode -ne 0 -or
+            -not (Select-String -LiteralPath $smokeLog -SimpleMatch "GUI selftest completed." -Quiet)) {
+            throw "Bundled GUI failed its startup test; inspect $smokeLog."
+        }
+        $archive = Join-Path $versionRoot "carr-sans-reduction-$packageVersion-gui-windows"
+        & $pythonPath -c 'import shutil,sys; shutil.make_archive(sys.argv[1], "zip", root_dir=sys.argv[2], base_dir=sys.argv[3])' `
+            $archive $versionRoot $bundleName
+        if ($LASTEXITCODE -ne 0) {
+            throw "Creating the portable GUI ZIP failed."
+        }
+        Write-Host "Portable GUI ZIP: $archive.zip"
+    } else {
+        & $executable --help | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "Bundled executable failed its --help smoke test."
+        }
     }
     Write-Host "Release ready: $bundleRoot"
     Write-Host "PyInstaller work files: $buildRoot"
@@ -121,5 +146,10 @@ try {
         Remove-Item Env:PYINSTALLER_CONFIG_DIR -ErrorAction SilentlyContinue
     } else {
         $env:PYINSTALLER_CONFIG_DIR = $previousPyInstallerConfigDir
+    }
+    if ($null -eq $previousQtPlatform) {
+        Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
+    } else {
+        $env:QT_QPA_PLATFORM = $previousQtPlatform
     }
 }

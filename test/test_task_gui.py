@@ -6,10 +6,12 @@ from dataclasses import replace
 import time
 import numpy as np
 import pytest
+import yaml
 pytest.importorskip("PySide6")
 from PySide6.QtWidgets import QApplication, QPushButton
 from sans_reduction.gui.task_window import MainWindow
 from sans_reduction.io.task_config import write_settings
+from sans_reduction.models.task import MeasurementDraft
 from test_batch_cli import enable_absolute_calibration, make_workflow_files
 from test_tasks import ready_task
 
@@ -131,6 +133,54 @@ def test_load_settings_reports_completion(window, tmp_path, monkeypatch):
     assert window.options_page.q_bin_count.value() == 128
     assert window.toolbar.isEnabled()
     assert window.status.text() == f"已读取规约配置：{path.name}"
+
+
+def test_measurement_export_and_import_through_buttons(window, tmp_path, monkeypatch):
+    task = ready_task(tmp_path)
+    first = replace(
+        task.measurements[0],
+        air_direct_attenuator_transmission=.25,
+        air_direct_attenuator_relative_standard_uncertainty=.02,
+        air_direct=(str(tmp_path / "air_1.txt"), str(tmp_path / "air_2.txt")),
+    )
+    draft = MeasurementDraft(sample_name="draft", wavelength_angstrom=8.)
+    window.store.set_task(replace(task, measurements=(first, draft)))
+    buttons = {button.text(): button for button in window.measurements_page.findChildren(QPushButton)}
+    path = tmp_path / "measurements.yaml"
+    monkeypatch.setattr("sans_reduction.gui.task_window.QFileDialog.getSaveFileName",
+                        lambda *args, **kwargs: (str(path), ""))
+    monkeypatch.setattr("sans_reduction.gui.task_window.QFileDialog.getOpenFileName",
+                        lambda *args: (str(path), ""))
+
+    window.table.selectRow(0)
+    buttons["导出测量…"].click()
+    wait_job(window)
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert [row["sample_name"] for row in document["measurements"]] == [first.sample_name]
+
+    path = tmp_path / "all.yaml"
+    window.table.clearSelection()
+    buttons["导出测量…"].click()
+    wait_job(window)
+    buttons["导入测量…"].click()
+    wait_job(window)
+    original, original_draft, imported, imported_draft = window.store.task.measurements
+    assert original == first and original_draft == draft
+    assert len({row.id for row in window.store.task.measurements}) == 4
+    assert imported == replace(first, id=imported.id, center=None, distance=None)
+    assert imported_draft == replace(draft, id=imported_draft.id)
+    assert window.selected_ids() == (imported.id,)
+    assert window.store.task.profile == task.profile
+    assert window.store.task.options == task.options
+
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    document["measurements"][1]["wavelength_angstrom"] = -1
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
+    previous = window.store.task
+    buttons["导入测量…"].click()
+    wait_job(window)
+    assert "第 2 行" in window.status.text()
+    assert window.store.task == previous
 
 
 @pytest.mark.parametrize("first", [0, 1, 2])
