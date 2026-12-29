@@ -125,11 +125,15 @@ class BatchRunner:
             request.sample_info,
             request.output_dir,
         )
-        context = load_workflow_context(
-            request.instrument_config,
-            request.batch_config,
-            request.sample_info,
-        ) if request.snapshot is None else self._task_contexts()[0]
+        if request.snapshot is None:
+            context = load_workflow_context(
+                request.instrument_config,
+                request.batch_config,
+                request.sample_info,
+            )
+        else:
+            prepared = self.preflight()
+            context = self._contexts[0]
         instrument = context.instrument
         batch = context.batch
         sample_info = context.sample_info
@@ -148,12 +152,10 @@ class BatchRunner:
         total = (len(sample_info.measurements) if request.snapshot is None
                  else len(request.snapshot.task.measurements))
         conditions = sample_info.experimental_conditions
-        required_roles = _required_roles(batch)
-        prepared = self._prepare_measurements(
-            context,
-            required_roles,
-            total=total,
-        ) if request.snapshot is None else self.preflight()
+        if request.snapshot is None:
+            prepared = self._prepare_measurements(
+                context, _required_roles(batch), total=total,
+            )
         if self._should_cancel():
             raise BatchCancelled()
 
@@ -173,7 +175,8 @@ class BatchRunner:
                 ReductionInputs(
                     sample_scattering=item.sample_scan,
                     empty_cell_scattering=item.empty_cell_scan,
-                    valid_pixel_mask=valid_pixel_mask,
+                    valid_pixel_mask=context.valid_pixel_mask,
+                    sensitivity_map=context.sensitivity_map,
                 ),
                 item.config,
                 metadata=build_reduction_metadata(
@@ -344,6 +347,7 @@ class BatchRunner:
                     sample_direct_scan,
                     normalization_mode=batch.normalization_mode,
                     valid_pixel_mask=valid_pixel_mask,
+                    sensitivity_map=context.sensitivity_map,
                     threshold_ratio=batch.transmission_threshold_ratio,
                     morphology_size=batch.transmission_morphology_size,
                     smoothing_sigma_pixels=(
@@ -362,6 +366,7 @@ class BatchRunner:
                         empty_cell_direct_scan,
                         normalization_mode=batch.normalization_mode,
                         valid_pixel_mask=valid_pixel_mask,
+                        sensitivity_map=context.sensitivity_map,
                         threshold_ratio=batch.transmission_threshold_ratio,
                         morphology_size=batch.transmission_morphology_size,
                         smoothing_sigma_pixels=(
@@ -443,6 +448,7 @@ class BatchRunner:
                     ),
                     normalization_mode=batch.normalization_mode,
                     valid_pixel_mask=valid_pixel_mask,
+                    sensitivity_map=context.sensitivity_map,
                     threshold_ratio=calibration_config.threshold_ratio,
                     morphology_size=calibration_config.morphology_size,
                     smoothing_sigma_pixels=(
@@ -538,7 +544,8 @@ class BatchRunner:
             source_groups = {role: paths for role, paths in item.paths.items()
                              if role in _required_roles(request.snapshot.task.options)}
             source_groups["geometry_calibration"] = tuple(
-                Path(p) for p in dict((*row.center.sources, *row.distance.sources)))
+                Path(p) for p in dict((*row.center.sources, *row.distance.sources))
+                if p != instrument.sensitivity_file)
             if request.snapshot.task.mask_path:
                 source_groups["mask"] = (Path(request.snapshot.task.mask_path),)
         write_reduction_snapshot(

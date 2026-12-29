@@ -8,6 +8,7 @@ from PyInstaller.utils.hooks import copy_metadata
 
 source_root = Path(SPEC).resolve().parent.parent / "src"
 entry_point = source_root / "sans_reduction" / "gui" / "__main__.py"
+bundle_name = "sans-reduction"
 
 analysis = Analysis(
     [str(entry_point)],
@@ -21,7 +22,7 @@ executable = EXE(
     analysis.scripts,
     [],
     exclude_binaries=True,
-    name="sans-reduce-gui",
+    name=bundle_name,
     upx=False,
     console=False,
 )
@@ -30,5 +31,5 @@ bundle = COLLECT(
     analysis.binaries,
     analysis.datas,
     upx=False,
-    name="sans-reduce-gui",
+    name=bundle_name,
 )

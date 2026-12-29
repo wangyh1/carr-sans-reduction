@@ -15,6 +15,8 @@ from sans_reduction.calibration.transmission import (
 )
 from sans_reduction.models import Scan
 
+from .sensitivity_correction import SensitivityMap
+
 
 ABSOLUTE_INTENSITY_UNIT = "1/cm"
 ABSOLUTE_CALIBRATION_METHOD = "direct_beam_i0"
@@ -58,6 +60,7 @@ class ResolvedAbsoluteCalibration:
     roi_dilation_iterations: int
     reference_is_shared_with_transmission: bool = False
     method: str = ABSOLUTE_CALIBRATION_METHOD
+    sensitivity_map: Optional[SensitivityMap] = None
 
     def __post_init__(self) -> None:
         for name in (
@@ -127,6 +130,11 @@ class ResolvedAbsoluteCalibration:
                 if value <= 0:
                     raise ValueError(f"{name} must be greater than zero.")
         roi = _as_roi_mask(self.roi_mask)
+        if self.sensitivity_map is not None:
+            if not isinstance(self.sensitivity_map, SensitivityMap):
+                raise TypeError("sensitivity_map must be a SensitivityMap.")
+            if not np.array_equal(self.sensitivity_map.combine_mask(roi), roi):
+                raise ValueError("I0 ROI includes pixels without sensitivity calibration.")
         roi.setflags(write=False)
         object.__setattr__(self, "roi_mask", roi)
         threshold = _as_positive_float(
@@ -214,6 +222,8 @@ class ResolvedAbsoluteCalibration:
         y_pixel, x_pixel = np.nonzero(self.roi_mask)
         return {
             "status": "resolved",
+            **({"sensitivity_correction": self.sensitivity_map.to_metadata()}
+               if self.sensitivity_map is not None else {}),
             "method": self.method,
             "equation": (
                 "scale_factor = 10 * attenuator_transmission / "
@@ -374,6 +384,7 @@ def resolve_absolute_calibration(
         transmission_reference_is_shared: bool = False,
         normalization_mode: str = "monitor",
         valid_pixel_mask: Optional[np.ndarray] = None,
+        sensitivity_map: Optional[SensitivityMap] = None,
         threshold_ratio: Real = DEFAULT_TRANSMISSION_THRESHOLD_RATIO,
         morphology_size: int = DEFAULT_TRANSMISSION_MORPHOLOGY_SIZE,
         smoothing_sigma_pixels: Real = (
@@ -424,6 +435,7 @@ def resolve_absolute_calibration(
         air_direct,
         normalization_mode=normalization_mode,
         valid_pixel_mask=valid_pixel_mask,
+        sensitivity_map=sensitivity_map,
         threshold_ratio=threshold_ratio,
         morphology_size=morphology_size,
         smoothing_sigma_pixels=smoothing_sigma_pixels,
@@ -431,8 +443,10 @@ def resolve_absolute_calibration(
     )
     measured_i0 = integration.direct_normalized_integral
     incident_i0 = measured_i0 / attenuator
-    detector_relative_uncertainty = 1.0 / math.sqrt(
-        integration.direct_raw_integral
+    detector_relative_uncertainty = (
+        1.0 / math.sqrt(integration.direct_raw_integral)
+        if sensitivity_map is None
+        else math.sqrt(integration.direct_normalized_variance) / measured_i0
     )
     monitor_relative_uncertainty = (
         0.0
@@ -473,6 +487,7 @@ def resolve_absolute_calibration(
         normalization_reference_value=integration.direct_reference_value,
         normalization_scale_factor=integration.direct_scale_factor,
         direct_raw_integral=integration.direct_raw_integral,
+        sensitivity_map=sensitivity_map,
         roi_mask=integration.roi_mask,
         threshold_ratio=integration.threshold_ratio,
         morphology_size=integration.morphology_size,

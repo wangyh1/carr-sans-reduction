@@ -10,6 +10,8 @@ from typing import Any, Union
 import yaml
 
 from sans_reduction.io.workflow_config_reader import _UniqueKeyLoader
+from sans_reduction.io.workflow_config_writer import _relative_posix
+from sans_reduction.io.sensitivity import resolve_sensitivity_file
 from sans_reduction.io.scan_group import resolve_scan_paths
 from sans_reduction.models.task import InstrumentProfile, MeasurementDraft, ROLES
 from sans_reduction.models.workflow import (
@@ -89,8 +91,13 @@ def write_mask(mask: MaskDefinition, path: Union[str, Path], *, overwrite: bool 
 def write_settings(profile: InstrumentProfile, options: BatchConfig, path: Union[str, Path], *, overwrite: bool = False) -> Path:
     if not isinstance(profile, InstrumentProfile) or not isinstance(options, BatchConfig):
         raise TypeError("Expected instrument profile and reduction options.")
+    instrument = asdict(profile)
+    if profile.sensitivity_file is None:
+        del instrument["sensitivity_file"]
+    else:
+        instrument["sensitivity_file"] = _relative_posix(Path(path).parent, Path(profile.sensitivity_file))
     return write_document({"format": "carr-sans-reduction-settings", "schema_version": 1,
-                           "instrument": asdict(profile), "options": asdict(options)},
+                           "instrument": instrument, "options": asdict(options)},
                           path, overwrite=overwrite)
 
 
@@ -102,6 +109,8 @@ def read_settings(path: Union[str, Path]) -> tuple[InstrumentProfile, BatchConfi
         raise ValueError("Unsupported settings format/version.")
     profile = value["instrument"]
     check_fields(profile, {f.name for f in fields(InstrumentProfile)})
+    if "sensitivity_file" in profile:
+        profile["sensitivity_file"] = resolve_sensitivity_file(profile["sensitivity_file"], Path(path))
     check_fields(value["options"], {f.name for f in fields(BatchConfig)})
     options = dict(value["options"])
     absolute = options.get("absolute_calibration", {})

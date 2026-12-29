@@ -9,17 +9,22 @@ from matplotlib.colors import LogNorm, Normalize, SymLogNorm
 from matplotlib.figure import Figure
 from matplotlib.ticker import LogFormatterMathtext, NullLocator
 import numpy as np
-from PySide6.QtCore import QEvent, Qt
+from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QSplitter, QVBoxLayout, QWidget
+
+from sans_reduction.gui.widgets.panels import PAGE_SPACING, heading, style_detector_view
 
 
 class DetectorView(QWidget):
     """Show a detector matrix in a centred canvas with a fixed aspect ratio."""
 
     def __init__(self, parent: Optional[QWidget] = None, *,
-                 controls: bool = False, colorbar: bool = True) -> None:
+                 controls: bool = False, colorbar: bool = True,
+                 mask_color: Optional[str] = None, panel_title: str = "",
+                 empty_text: str = "") -> None:
         super().__init__(parent)
         self._show_colorbar = colorbar
+        self._mask_color = mask_color
         self._data = None
         self._mask = None
         self._title = ""
@@ -42,12 +47,25 @@ class DetectorView(QWidget):
         toolbar.addWidget(self.colormap)
         toolbar.addWidget(QLabel("强度轴", self))
         toolbar.addWidget(self.intensity_scale)
-        toolbar.addStretch()
-        layout.addWidget(self.display_controls)
+        if panel_title:
+            style_detector_view(self)
+            header = QHBoxLayout()
+            header.setSpacing(6)
+            header.addWidget(heading(panel_title))
+            header.addStretch()
+            header.addWidget(self.display_controls)
+            layout.addLayout(header)
+        else:
+            toolbar.addStretch()
+            layout.addWidget(self.display_controls)
         self.display_controls.setVisible(controls)
         self._plot_area = QWidget(self)
         self._plot_area.setMinimumSize(180, 180)
         self._canvas.setParent(self._plot_area)
+        self._empty = QLabel(empty_text, self._plot_area)
+        self._empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._empty.setWordWrap(True)
+        QVBoxLayout(self._plot_area).addWidget(self._empty)
         self._plot_area.installEventFilter(self)
         layout.addWidget(self._plot_area, 1)
         self.colormap.currentTextChanged.connect(self.redraw)
@@ -74,6 +92,8 @@ class DetectorView(QWidget):
         self._mask = None
         self._image = None
         self._colorbar = None
+        self._empty.show()
+        self._canvas.hide()
         self._figure.clear()
         self._axes = self._figure.add_subplot(111)
         self._axes.set_axis_off()
@@ -99,6 +119,8 @@ class DetectorView(QWidget):
         self._mask = None if masked is None else masked.copy()
         self._title = title
         self._unit = unit
+        self._empty.hide()
+        self._canvas.show()
         self.redraw()
 
     def redraw(self) -> None:
@@ -140,8 +162,10 @@ class DetectorView(QWidget):
         )
         if self._mask is not None:
             overlay = np.ma.masked_where(~self._mask, self._mask)
-            self._axes.imshow(overlay, origin="lower", interpolation="nearest", alpha=0.55,
-                              cmap=matplotlib.colors.ListedColormap(["#d62728"]), vmin=0, vmax=1)
+            self._axes.imshow(overlay, origin="lower", interpolation="nearest",
+                              alpha=1.0 if self._mask_color else 0.55,
+                              cmap=matplotlib.colors.ListedColormap([self._mask_color or "#d62728"]),
+                              vmin=0, vmax=1)
         self._colorbar = None
         if self._show_colorbar:
             self._colorbar = self._figure.colorbar(self._image, ax=self._axes,
@@ -183,42 +207,50 @@ class DetectorView(QWidget):
         self._canvas.draw_idle()
 
 
-class DetectorSplitter(QWidget):
+class DetectorSplitter(QSplitter):
     """Resize the detector pane proportionally when dragging its separator."""
 
     def __init__(self, detector: DetectorView, details: QWidget, *,
                  detector_first: bool = False, parent: Optional[QWidget] = None) -> None:
-        super().__init__(parent)
+        super().__init__(Qt.Orientation.Horizontal, parent)
         self.detector = detector
         self._detector_first = detector_first
-        self._fraction = .45
-        self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        self._fraction = .52
+        self.setHandleWidth(PAGE_SPACING)
         for widget in ((detector, details) if detector_first else (details, detector)):
-            self.splitter.addWidget(widget)
-        self.splitter.setChildrenCollapsible(False)
+            self.addWidget(widget)
+        self.setChildrenCollapsible(False)
         hint = detector.minimumSizeHint()
         self._minimum_width = math.ceil(max(hint.width(), hint.height() * detector.aspect_ratio))
         self._details_width = max(120, details.minimumSizeHint().width())
-        self.setMinimumSize(self._minimum_width + self._details_width + self.splitter.handleWidth(),
+        self.setMinimumSize(self._minimum_width + self._details_width + self.handleWidth(),
                             math.ceil(self._minimum_width / detector.aspect_ratio))
-        self.splitter.splitterMoved.connect(self._on_splitter_moved)
+        self.splitterMoved.connect(self._on_splitter_moved)
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self._fit_panel()
+    def event(self, event: QEvent) -> bool:
+        handled = super().event(event)
+        if event.type() == QEvent.Type.Show:
+            # Nested splitters finish laying out their children after the show event.
+            QTimer.singleShot(0, self._fit_panel)
+        elif event.type() in (QEvent.Type.Resize, QEvent.Type.LayoutRequest):
+            self._fit_panel()
+        return handled
 
     def _on_splitter_moved(self, position, index):
         self._fraction = self.detector.width() / self.width()
         self._fit_panel()
 
     def _fit_panel(self):
-        available = self.width() - self._details_width - self.splitter.handleWidth()
+        available = self.width() - self._details_width - self.handleWidth()
         maximum = min(available, math.floor(self.height() * self.detector.aspect_ratio))
         width = max(self._minimum_width, min(round(self.width() * self._fraction), maximum))
-        height = round(width / self.detector.aspect_ratio)
-        self.splitter.setGeometry(0, 0, self.width(), height)
-        remaining = self.width() - width - self.splitter.handleWidth()
-        self.splitter.setSizes([width, remaining] if self._detector_first else [remaining, width])
+        remaining = self.width() - width - self.handleWidth()
+        sizes = [width, remaining] if self._detector_first else [remaining, width]
+        if self.sizes() != sizes:
+            self.setSizes(sizes)
+        # A maximum height on a splitter child would also cap the adjacent card.
+        width = self.detector.width()
+        self.detector.resize(width, round(width / self.detector.aspect_ratio))
 
 
 __all__ = ["DetectorView", "DetectorSplitter"]

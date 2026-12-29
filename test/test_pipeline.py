@@ -957,7 +957,6 @@ def test_reduction_inputs_rejects_invalid_masks(
     [
         ({"subtract_blocked_beam": True}, "subtract_blocked_beam"),
         ({"subtract_dark_current": True}, "subtract_dark_current"),
-        ({"apply_sensitivity": True}, "apply_sensitivity"),
     ],
 )
 def test_pipeline_rejects_unimplemented_enabled_corrections(

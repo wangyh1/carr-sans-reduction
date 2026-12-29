@@ -52,8 +52,8 @@ if (-not (Test-Path -LiteralPath $pythonPath -PathType Leaf)) {
 $pythonPath = (Resolve-Path -LiteralPath $pythonPath).Path
 
 $releaseRoot = Join-Path $projectRoot "release"
-$bundleName = if ($Gui) { "sans-reduce-gui" } else { "sans-reduce" }
-$releaseName = if ($Gui) { "$packageVersion-gui" } else { $packageVersion }
+$bundleName = if ($Gui) { "sans-reduction" } else { "sans-reduce" }
+$releaseName = if ($Gui) { "$packageVersion-portable" } else { $packageVersion }
 $versionRoot = Join-Path $releaseRoot $releaseName
 if (Test-Path -LiteralPath $versionRoot) {
     throw "Release output already exists; refusing to overwrite: $versionRoot"
@@ -62,7 +62,8 @@ if (Test-Path -LiteralPath $versionRoot) {
 $buildRoot = Join-Path $releaseRoot (
     ".build-$releaseName-" + (Get-Date -Format "yyyyMMdd-HHmmss")
 )
-$specFile = Join-Path $PSScriptRoot "$bundleName.spec"
+$specName = if ($Gui) { "sans-reduce-gui.spec" } else { "sans-reduce.spec" }
+$specFile = Join-Path $PSScriptRoot $specName
 $previousPyInstallerConfigDir = $env:PYINSTALLER_CONFIG_DIR
 $previousQtPlatform = $env:QT_QPA_PLATFORM
 New-Item -ItemType Directory -Path $releaseRoot -Force -ErrorAction Stop | Out-Null
@@ -105,6 +106,7 @@ try {
     New-Item -ItemType Directory -Path $configRoot -ErrorAction Stop | Out-Null
     foreach ($template in @(
         "carr-sans-30m.yaml",
+        "C_rowcol.mask",
         "batch.yaml",
         "sample_info_example.yaml"
     )) {
@@ -125,7 +127,7 @@ try {
             -not (Select-String -LiteralPath $smokeLog -SimpleMatch "GUI selftest completed." -Quiet)) {
             throw "Bundled GUI failed its startup test; inspect $smokeLog."
         }
-        $archive = Join-Path $versionRoot "carr-sans-reduction-$packageVersion-gui-windows"
+        $archive = Join-Path $versionRoot "carr-sans-reduction-$packageVersion-windows"
         & $pythonPath -c 'import shutil,sys; shutil.make_archive(sys.argv[1], "zip", root_dir=sys.argv[2], base_dir=sys.argv[3])' `
             $archive $versionRoot $bundleName
         if ($LASTEXITCODE -ne 0) {

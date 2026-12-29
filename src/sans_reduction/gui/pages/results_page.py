@@ -8,12 +8,12 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QPushButton,
     QSplitter,
     QTreeWidget,
     QTreeWidgetItem,
-    QVBoxLayout,
     QWidget,
     QPlainTextEdit,
 )
@@ -22,6 +22,7 @@ from sans_reduction.app import BatchReport
 from sans_reduction.io.iq_writer import write_iq_curve
 from sans_reduction.gui.run_controller import RunController
 from sans_reduction.gui.widgets.iq_curve_canvas import IqCurveCanvas
+from sans_reduction.gui.widgets.panels import PAGE_SPACING, heading, page_layout, panel
 
 
 class ResultsPage(QWidget):
@@ -35,12 +36,20 @@ class ResultsPage(QWidget):
         super().__init__(parent)
         self._curves: dict[str, tuple[str, object]] = {}
         self._outcomes = {}
+        layout = page_layout(self)
 
         self.tree = QTreeWidget(self)
         self.tree.setHeaderLabels(["输出名", "样品", "q 点数"])
+        self.tree.setRootIsDecorated(False)
         self.tree.setSelectionMode(
             QAbstractItemView.SelectionMode.ExtendedSelection
         )
+        self.tree.setMinimumWidth(240)
+        header = self.tree.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         self.tree.itemSelectionChanged.connect(self._on_selection_changed)
 
         self.canvas = IqCurveCanvas(self)
@@ -51,13 +60,13 @@ class ResultsPage(QWidget):
         self.export_button.setEnabled(False)
 
         toolbar = QHBoxLayout()
-        toolbar.addWidget(self.log_scale)
+        toolbar.addWidget(heading("I(q) 曲线"))
         toolbar.addStretch(1)
+        toolbar.addWidget(self.log_scale)
         toolbar.addWidget(self.export_button)
 
-        right = QWidget(self)
-        right_layout = QVBoxLayout(right)
-        right_layout.setContentsMargins(0, 0, 0, 0)
+        right = panel()
+        right_layout = right.layout()
         right_layout.addLayout(toolbar)
         right_layout.addWidget(self.canvas, 1)
         self.details = QPlainTextEdit(self)
@@ -66,19 +75,27 @@ class ResultsPage(QWidget):
 
         right_layout.addWidget(self.details)
 
-        splitter = QSplitter(Qt.Orientation.Horizontal, self)
-        splitter.addWidget(self.tree)
-        splitter.addWidget(right)
-        splitter.setStretchFactor(1, 1)
-        splitter.setSizes([200, 1000])
+        tree_card = panel()
+        tree_layout = tree_card.layout()
+        tree_layout.addWidget(heading("输出曲线"))
+        tree_layout.addWidget(self.tree, 1)
 
-        self._empty = QLabel(
-            "完成一次规约后，这里会列出每条测量的 I(q) 曲线。",
-            self,
-        )
-        layout = QVBoxLayout(self)
+        self._splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        self._splitter.setHandleWidth(PAGE_SPACING)
+        self._splitter.setChildrenCollapsible(False)
+        self._splitter.addWidget(tree_card)
+        self._splitter.addWidget(right)
+        self._splitter.setStretchFactor(1, 1)
+        self._splitter.setSizes([340, 800])
+        self._splitter.hide()
+
+        self._empty = panel()
+        self._empty.layout().addWidget(heading("输出曲线"))
+        message = QLabel("完成一次规约后，这里会列出每条测量的 I(q) 曲线。")
+        message.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._empty.layout().addWidget(message, 1)
         layout.addWidget(self._empty)
-        layout.addWidget(splitter, 1)
+        layout.addWidget(self._splitter, 1)
 
         controller.finished.connect(self.load_report)
 
@@ -98,7 +115,10 @@ class ResultsPage(QWidget):
                 [label, sample_name, str(len(curve.q))]
             )
             item.setData(0, Qt.ItemDataRole.UserRole, label)
+            item.setToolTip(0, label)
+            item.setToolTip(1, sample_name)
             self.tree.addTopLevelItem(item)
+        self._splitter.setVisible(bool(self._curves))
         if self._curves:
             self._empty.setVisible(False)
             self.tree.setCurrentItem(self.tree.topLevelItem(0))
@@ -124,10 +144,12 @@ class ResultsPage(QWidget):
         outcome = self._outcomes[label]
         result = outcome.result
         config = result.config
-        corrections = ["相对立体角"] + [label for key, label in (
+        corrections = (["探测器效率"] if config.apply_sensitivity else [])
+        corrections.append("相对立体角")
+        corrections.extend(label for key, label in (
             ("apply_transmission", "透射率"), ("subtract_empty_cell", "空 Cell 扣除"),
             ("apply_thickness", "厚度归一化"), ("apply_absolute_calibration", "绝对标定"),
-        ) if getattr(config, key)]
+        ) if getattr(config, key))
         curve = result.iq_curve
         self.details.setPlainText(
             f"样品  {outcome.measurement.sample_name}    完成  {result.completed_at}\n"

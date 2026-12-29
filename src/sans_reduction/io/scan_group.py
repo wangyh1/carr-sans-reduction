@@ -15,6 +15,23 @@ from sans_reduction.models.workflow import ScanReference
 from .ascii_reader import read_ascii_scan
 
 
+class ScanGeometryError(ValueError):
+    """Identify the incompatible scan and the two geometry values."""
+
+    def __init__(
+            self, role: str, index: int, field: str,
+            expected: Optional[tuple[int, int]], actual: Optional[tuple[int, int]],
+    ) -> None:
+        super().__init__(
+            f"{role} scan detector {field} must match; scan 0 has "
+            f"{expected}, scan {index} has {actual}."
+        )
+        self.index = index
+        self.field = field
+        self.expected = expected
+        self.actual = actual
+
+
 def resolve_scan_paths(
         references: Sequence[ScanReference],
         *,
@@ -80,17 +97,12 @@ def combine_scans(
     first = values[0]
     for index, scan in enumerate(values[1:], start=1):
         if scan.detector_shape != first.detector_shape:
-            raise ValueError(
-                f"{role} scan detector shapes must match; scan 0 has "
-                f"{first.detector_shape}, scan {index} has "
-                f"{scan.detector_shape}."
+            raise ScanGeometryError(
+                role, index, "shapes", first.detector_shape, scan.detector_shape
             )
-        first_position = first.motor_positions
-        scan_position = scan.motor_positions
-        if scan_position != first_position:
-            raise ValueError(
-                f"{role} scan detector motor positions must match; scan 0 "
-                f"has {first_position}, scan {index} has {scan_position}."
+        if scan.motor_positions != first.motor_positions:
+            raise ScanGeometryError(
+                role, index, "motor positions", first.motor_positions, scan.motor_positions
             )
 
     with np.errstate(over="ignore", invalid="ignore"):
@@ -190,6 +202,7 @@ def _shared_parameters(scans: tuple[Scan, ...]) -> dict[str, str]:
 
 
 __all__ = [
+    "ScanGeometryError",
     "combine_scans",
     "detector_motor_position_mm",
     "read_scan_group",

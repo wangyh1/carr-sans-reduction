@@ -11,21 +11,17 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
-    QGroupBox,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QSpinBox,
-    QVBoxLayout,
     QWidget,
 )
 
 from sans_reduction.gui.config_store import ConfigStore
+from sans_reduction.gui.widgets.panels import PAGE_SPACING, heading, page_layout, panel
 from sans_reduction.models.workflow import BatchConfig
-
-
-_UNSUPPORTED = ("subtract_blocked_beam", "subtract_dark_current",
-                "apply_sensitivity")
 
 
 class SettingsPage(QWidget):
@@ -37,6 +33,7 @@ class SettingsPage(QWidget):
             parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
+        layout = page_layout(self)
         self._store = store
         self._refreshing = False
 
@@ -61,7 +58,6 @@ class SettingsPage(QWidget):
         for field_name, label in (
             ("subtract_blocked_beam", "扣除 blocked beam（未实现）"),
             ("subtract_dark_current", "扣除暗电流（未实现）"),
-            ("apply_sensitivity", "探测器灵敏度（未实现）"),
         ):
             box = QCheckBox(label, self)
             box.setEnabled(False)
@@ -81,16 +77,21 @@ class SettingsPage(QWidget):
         self.absolute_dilation = QSpinBox(self)
         self.absolute_dilation.setRange(0, 99)
 
-        general = QGroupBox("归一化与 q 分箱", self)
-        general_form = QFormLayout(general)
+        general = panel()
+        general.layout().addWidget(heading("归一化与 q 分箱"))
+        general_form = QFormLayout()
         general_form.addRow("归一化方式", self.normalization)
         general_form.addRow("q 分箱", self.q_binning)
         general_form.addRow("q 分箱数", self.q_bin_count)
         general_form.addRow("q 最小值", self._with_auto(self.q_min_auto, self.q_min))
         general_form.addRow("q 最大值", self._with_auto(self.q_max_auto, self.q_max))
+        general.layout().addLayout(general_form)
+        general.layout().addStretch()
+        general.layout().addWidget(QLabel("径向平均采用有效像素算术平均。"))
 
-        corrections = QGroupBox("校正开关", self)
-        corrections_form = QFormLayout(corrections)
+        corrections = panel()
+        corrections.layout().addWidget(heading("校正开关"))
+        corrections_form = QFormLayout()
         corrections_form.addRow(self.subtract_empty_cell)
         corrections_form.addRow(self.auto_mask_beamstop)
         corrections_form.addRow(self.apply_transmission)
@@ -98,29 +99,48 @@ class SettingsPage(QWidget):
         corrections_form.addRow(self.absolute_enabled)
         for box in self._unsupported.values():
             corrections_form.addRow(box)
+        corrections.layout().addLayout(corrections_form)
+        corrections.layout().addStretch()
+        corrections.layout().addWidget(QLabel("相对立体角修正始终执行。"))
 
-        transmission = QGroupBox("透射率 ROI", self)
-        transmission_form = QFormLayout(transmission)
+        transmission = panel()
+        transmission.layout().addWidget(heading("透射率 ROI"))
+        transmission_form = QFormLayout()
         transmission_form.addRow("阈值比例", self.transmission_threshold)
         transmission_form.addRow("形态学尺寸", self.transmission_morphology)
         transmission_form.addRow("平滑 sigma / 像素", self.transmission_smoothing)
         transmission_form.addRow("ROI 膨胀次数", self.transmission_dilation)
+        transmission.layout().addLayout(transmission_form)
 
-        absolute = QGroupBox("绝对标定 I0 ROI", self)
-        absolute_form = QFormLayout(absolute)
+        absolute = panel()
+        absolute.layout().addWidget(heading("绝对标定 I0 ROI"))
+        absolute_form = QFormLayout()
         absolute_form.addRow("阈值比例", self.absolute_threshold)
         absolute_form.addRow("形态学尺寸", self.absolute_morphology)
         absolute_form.addRow("平滑 sigma / 像素", self.absolute_smoothing)
         absolute_form.addRow("ROI 膨胀次数", self.absolute_dilation)
+        absolute.layout().addLayout(absolute_form)
+
+        for form in (general_form, corrections_form, transmission_form, absolute_form):
+            form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+            form.setHorizontalSpacing(12)
+            form.setVerticalSpacing(8)
 
         self._hint = QLabel("", self)
         self._hint.setWordWrap(True)
+        self._hint.setStyleSheet("color: #b00020;")
+        self._hint.hide()
 
-        layout = QVBoxLayout(self)
-        layout.addWidget(general)
-        layout.addWidget(corrections)
-        layout.addWidget(transmission)
-        layout.addWidget(absolute)
+        grid = QGridLayout()
+        grid.setSpacing(PAGE_SPACING)
+        grid.addWidget(general, 0, 0)
+        grid.addWidget(corrections, 0, 1)
+        grid.addWidget(transmission, 1, 0)
+        grid.addWidget(absolute, 1, 1)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+
+        layout.addLayout(grid)
         layout.addWidget(self._hint)
         layout.addStretch(1)
 
@@ -193,13 +213,12 @@ class SettingsPage(QWidget):
         return spin
 
     def _with_auto(self, box: QCheckBox, spin: QDoubleSpinBox) -> QWidget:
-        from PySide6.QtWidgets import QHBoxLayout
-
         container = QWidget(self)
         layout = QHBoxLayout(container)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+        layout.addWidget(spin, 1)
         layout.addWidget(box)
-        layout.addWidget(spin)
         return container
 
     def refresh(self, batch: Any = None) -> None:
@@ -287,9 +306,7 @@ class SettingsPage(QWidget):
         ):
             hints.append("log 分箱要求 q 最小值大于零。")
         self._hint.setText("\n".join(hints))
-        self._hint.setStyleSheet(
-            "color: #b00020;" if hints else ""
-        )
+        self._hint.setVisible(bool(hints))
 
     def _emit_changes(self) -> None:
         if self._refreshing or self._store.batch is None:
@@ -336,7 +353,7 @@ class SettingsPage(QWidget):
         except (TypeError, ValueError) as error:
             self.refresh()
             self._hint.setText(str(error))
-            self._hint.setStyleSheet("color: #b00020;")
+            self._hint.show()
 
     def set_enabled_for_run(self, enabled: bool) -> None:
         self.setEnabled(enabled)

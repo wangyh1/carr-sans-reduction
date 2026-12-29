@@ -25,6 +25,11 @@ from .reference_subtraction import (
     EmptyCellSubtractionResult,
     subtract_empty_cell,
 )
+from .sensitivity_correction import (
+    SensitivityCorrectionResult,
+    SensitivityMap,
+    apply_sensitivity_correction,
+)
 from .solid_angle_correction import (
     SolidAngleCorrectionResult,
     apply_solid_angle_correction,
@@ -70,11 +75,14 @@ __all__ = [
     "ResolvedQRange",
     "SIMPLIFIED_PIPELINE_VERSION",
     "ScanSnapshot",
+    "SensitivityCorrectionResult",
+    "SensitivityMap",
     "SolidAngleCorrectionResult",
     "TIME_REFERENCE_SECONDS",
     "ThicknessCorrectionResult",
     "TransmissionCorrectionResult",
     "apply_thickness_correction",
+    "apply_sensitivity_correction",
     "apply_transmission_correction",
     "apply_solid_angle_correction",
     "apply_absolute_calibration",

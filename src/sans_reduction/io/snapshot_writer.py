@@ -26,7 +26,7 @@ from sans_reduction.reduction import (
 
 logger = logging.getLogger(__name__)
 
-REDUCTION_SNAPSHOT_FORMAT_VERSION = 12
+REDUCTION_SNAPSHOT_FORMAT_VERSION = 13
 _UTF8 = h5py.string_dtype(encoding="utf-8")
 
 
@@ -190,6 +190,16 @@ def _write_snapshot(
     for name, source_path in source_paths.items():
         _write_source_document(documents, name, source_path, expected_source_hashes)
     groups = documents.create_group("groups", track_order=True)
+    sensitivity = result.sensitivity_correction
+    if sensitivity is not None:
+        calibration = sensitivity.sensitivity_map
+        if calibration.source_file is not None:
+            _write_source_document(
+                groups.create_group("sensitivity", track_order=True),
+                "0000",
+                Path(calibration.source_file),
+                {calibration.source_file: calibration.source_sha256},
+            )
     for role, paths in source_document_groups.items():
         role_group = groups.create_group(role, track_order=True)
         for index, source_path in enumerate(paths):
@@ -225,6 +235,21 @@ def _write_snapshot(
     intermediate = archive.create_group("intermediate", track_order=True)
     _write_array(intermediate, "raw_counts", result.raw_counts)
     _write_array(intermediate, "raw_variance", result.raw_variance)
+    if sensitivity is not None:
+        _write_array(intermediate, "sensitivity_coefficients", calibration.coefficients)
+        intermediate["sensitivity_coefficients"].attrs["semantics"] = (
+            "multipliers_y_x_nan_excluded"
+        )
+        _write_array(intermediate, "sensitivity_valid_pixel_mask", calibration.valid_pixel_mask)
+        intermediate["sensitivity_valid_pixel_mask"].attrs["semantics"] = "true_is_valid"
+        _write_json_dataset(intermediate, "sensitivity_correction_json", calibration.to_metadata())
+        for prefix, stage in (("", sensitivity), ("empty_cell_", result.empty_cell_sensitivity_correction)):
+            if stage is not None:
+                name = prefix + "sensitivity_corrected_"
+                _write_array(intermediate, name + "intensity", stage.intensity)
+                intermediate[name + "intensity"].attrs["unit"] = stage.intensity_unit
+                _write_array(intermediate, name + "variance", stage.variance)
+                intermediate[name + "variance"].attrs["unit"] = f"{stage.intensity_unit}^2"
     _write_array(
         intermediate,
         "normalized_intensity",

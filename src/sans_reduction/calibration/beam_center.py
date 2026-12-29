@@ -13,6 +13,7 @@ from scipy.optimize import least_squares
 from scipy.signal import peak_widths
 
 from sans_reduction.models import Scan
+from sans_reduction.reduction.sensitivity_correction import SensitivityMap
 from .preprocessing import prepare_calibration_data
 
 
@@ -56,6 +57,7 @@ class BeamCenterCalibrationResult:
     empty_cell_scale_factor: Optional[float] = None
     mask_provided: bool = False
     valid_pixel_count: Optional[int] = None
+    sensitivity_map: Optional[SensitivityMap] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.source_scan_id, str):
@@ -239,12 +241,14 @@ class BeamCenterCalibrationResult:
 
         return {
             "format": "carr-sans-beam-center-calibration",
-            "format_version": 2,
+            "format_version": 3 if self.sensitivity_map is not None else 2,
             "source": {
                 "scan_id": self.source_scan_id,
                 "file": self.source_file,
             },
             "processing": {
+                **({"sensitivity_correction": self.sensitivity_map.to_metadata()}
+                   if self.sensitivity_map is not None else {}),
                 "normalization": {
                     "mode": self.normalization_mode,
                     "sample_scale_factor": self.sample_scale_factor,
@@ -332,6 +336,7 @@ def calibrate_beam_center(
         empty_cell_scattering: Optional[Scan] = None,
         normalization_mode: str = "none",
         valid_pixel_mask: Optional[np.ndarray] = None,
+        sensitivity_map: Optional[SensitivityMap] = None,
         initial_center: Optional[Sequence] = None,
         sector_count: int = DEFAULT_BEAM_CENTER_SECTOR_COUNT,
         ring_radius_range_mm: Optional[Sequence] = None,
@@ -353,6 +358,7 @@ def calibrate_beam_center(
         empty_cell_scattering=empty_cell_scattering,
         normalization_mode=normalization_mode,
         valid_pixel_mask=valid_pixel_mask,
+        sensitivity_map=sensitivity_map,
     )
     data = prepared.intensity
     pixel_size_x = _as_positive_float(
@@ -545,6 +551,7 @@ def calibrate_beam_center(
         iteration_count=iteration_count,
         converged=converged,
         normalization_mode=prepared.normalization_mode,
+        sensitivity_map=sensitivity_map,
         sample_scale_factor=prepared.sample_scale_factor,
         empty_cell_scan_id=prepared.empty_cell_scan_id,
         empty_cell_source_file=prepared.empty_cell_source_file,

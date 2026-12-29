@@ -306,6 +306,7 @@ def calibrate_beam_center_command(args: argparse.Namespace) -> None:
         empty_cell_scattering=empty_cell_scan,
         normalization_mode=context.batch.normalization_mode,
         valid_pixel_mask=context.valid_pixel_mask,
+        sensitivity_map=context.sensitivity_map,
         initial_center=args.initial_center,
         sector_count=args.sectors,
         ring_radius_range_mm=args.ring_radius_range_mm,
@@ -386,6 +387,7 @@ def calibrate_detector_distance_command(
         empty_cell_scattering=empty_cell_scan,
         normalization_mode=context.batch.normalization_mode,
         valid_pixel_mask=context.valid_pixel_mask,
+        sensitivity_map=context.sensitivity_map,
         reference_d_spacing_angstrom=args.d_spacing,
         ring_order=args.ring_order,
         ring_radius_range_mm=args.ring_radius_range_mm,
@@ -458,6 +460,7 @@ def calculate_transmission_command(args: argparse.Namespace) -> None:
         transmitted_scan,
         normalization_mode=batch.normalization_mode,
         valid_pixel_mask=context.valid_pixel_mask,
+        sensitivity_map=context.sensitivity_map,
         threshold_ratio=batch.transmission_threshold_ratio,
         morphology_size=batch.transmission_morphology_size,
         smoothing_sigma_pixels=(

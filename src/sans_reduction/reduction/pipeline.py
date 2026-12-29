@@ -18,7 +18,7 @@ from .absolute_calibration import (
 )
 from .beamstop_mask import BeamstopMaskResult, detect_beamstop_mask
 from .config import ReductionConfig
-from .normalization import NormalizationResult, normalize_detector_data
+from .normalization import NormalizationResult, normalize_scan_counts
 from .q_mapping import calculate_q_map
 from .q_range import (
     ResolvedQRange,
@@ -27,6 +27,7 @@ from .q_range import (
 )
 from .radial_average import radial_average
 from .result import ReductionInputs, ReductionResult, ScanSnapshot
+from .sensitivity_correction import SensitivityMap
 from .solid_angle_correction import (
     SolidAngleCorrectionResult,
     apply_solid_angle_correction,
@@ -46,12 +47,11 @@ logger = logging.getLogger(__name__)
 
 _BEIJING_TIMEZONE = timezone(timedelta(hours=8))
 
-SIMPLIFIED_PIPELINE_VERSION = 12
+SIMPLIFIED_PIPELINE_VERSION = 13
 
 _UNSUPPORTED_CORRECTION_FLAGS = (
     "subtract_blocked_beam",
     "subtract_dark_current",
-    "apply_sensitivity",
 )
 
 
@@ -65,7 +65,8 @@ def reduce_scan(
     """Reduce sample scattering and return a complete immutable result.
 
     This entry point initializes independent pixel variance with the raw
-    non-negative counts (a Poisson model), applies the configured
+    non-negative counts (a Poisson model), optionally corrects detector
+    efficiency on each scattering scan, then applies the configured
     monitor/time/none normalization, optionally detects the beamstop shadow,
     calculates the detector q-map, resolves q-bin edges, and performs
     optionally masked unweighted radial averaging.
@@ -80,8 +81,8 @@ def reduce_scan(
     transmission carries a relative standard uncertainty that is propagated
     at bin level: as one independent correlated component per scan when an
     empty cell is subtracted, and combined with the monitor term otherwise.
-    Optional sample-thickness normalization is applied after subtraction and
-    uses millimetres.  The configured and automatic beamstop masks are
+    Optional sample-thickness normalization uses millimetres after
+    subtraction. Fixed, sensitivity and beamstop masks are
     combined before q-range resolution.  The final valid-pixel mask affects
     q coverage and radial averaging without modifying detector arrays.
     Absolute calibration is applied last from the incident-beam measurement
@@ -107,11 +108,29 @@ def reduce_scan(
     _validate_reference_inputs(inputs, config)
     _reject_unsupported_corrections(config)
     scan = inputs.sample_scattering
-    mask_provided = inputs.valid_pixel_mask is not None
+    mask_provided = inputs.valid_pixel_mask is not None or inputs.sensitivity_map is not None
     configured_valid_pixel_mask = (
         np.ones(scan.detector_shape, dtype=np.bool_)
         if inputs.valid_pixel_mask is None
         else inputs.valid_pixel_mask.copy()
+    )
+    sensitivity_map = inputs.sensitivity_map
+    if config.apply_sensitivity != (sensitivity_map is not None):
+        raise ValueError(
+            "sensitivity_map must be provided exactly when apply_sensitivity is enabled."
+        )
+    if absolute_calibration is not None:
+        direct_map = absolute_calibration.sensitivity_map
+        if (direct_map is None) != (sensitivity_map is None) or (
+            direct_map is not None and not np.array_equal(
+                direct_map.coefficients, sensitivity_map.coefficients, equal_nan=True,
+            )
+        ):
+            raise ValueError("I0 and scattering must use the same sensitivity map.")
+    valid_pixel_mask = (
+        configured_valid_pixel_mask.copy()
+        if sensitivity_map is None
+        else sensitivity_map.combine_mask(configured_valid_pixel_mask)
     )
     logger.debug(
         "Simplified reduction started: scan_id=%s detector_shape=%s "
@@ -123,9 +142,9 @@ def reduce_scan(
 
     raw_counts = _as_poisson_counts(scan.detector_data)
     raw_variance = raw_counts.copy()
-    normalized = normalize_detector_data(
+    sensitivity_correction, normalized = normalize_scan_counts(
         raw_counts,
-        raw_variance,
+        sensitivity_map=sensitivity_map,
         normalization_mode=config.normalization_mode,
         monitor_counts=scan.monitor_counts,
         count_time_seconds=scan.count_time,
@@ -184,6 +203,7 @@ def reduce_scan(
             transmission_correction.correction_factor_max,
         )
 
+    empty_cell_sensitivity_correction = None
     empty_cell_normalization = None
     empty_cell_solid_angle_correction = None
     empty_cell_transmission_correction = None
@@ -204,9 +224,12 @@ def reduce_scan(
             empty_cell_scan.detector_data,
             name="empty_cell_scattering.detector_data",
         )
-        empty_cell_normalization = normalize_detector_data(
+        (
+            empty_cell_sensitivity_correction,
+            empty_cell_normalization,
+        ) = normalize_scan_counts(
             empty_cell_counts,
-            empty_cell_counts.copy(),
+            sensitivity_map=sensitivity_map,
             normalization_mode=config.normalization_mode,
             monitor_counts=empty_cell_scan.monitor_counts,
             count_time_seconds=empty_cell_scan.count_time,
@@ -317,14 +340,13 @@ def reduce_scan(
         )
 
     beamstop_detection = None
-    valid_pixel_mask = configured_valid_pixel_mask.copy()
     if config.auto_mask_beamstop:
         beamstop_detection = detect_beamstop_mask(
             reduced_intensity,
             reduced_variance,
             beam_center_x_pixel=config.beam_center_x_pixel,
             beam_center_y_pixel=config.beam_center_y_pixel,
-            configured_valid_pixel_mask=configured_valid_pixel_mask,
+            configured_valid_pixel_mask=valid_pixel_mask,
         )
         valid_pixel_mask &= ~beamstop_detection.beamstop_mask
         if not np.any(valid_pixel_mask):
@@ -403,6 +425,7 @@ def reduce_scan(
         empty_cell_transmission_correction=(
             empty_cell_transmission_correction
         ),
+        sensitivity_map=sensitivity_map,
         thickness_correction=thickness_correction,
         absolute_calibration_result=absolute_calibration_result,
         empty_cell_scan_id=(
@@ -448,6 +471,8 @@ def reduce_scan(
         config=config,
         raw_counts=raw_counts,
         raw_variance=raw_variance,
+        sensitivity_correction=sensitivity_correction,
+        empty_cell_sensitivity_correction=empty_cell_sensitivity_correction,
         normalization=normalized,
         solid_angle_correction=solid_angle_correction,
         transmission_correction=transmission_correction,
@@ -641,6 +666,7 @@ def _build_metadata(
         empty_cell_transmission_correction: Optional[
             TransmissionCorrectionResult
         ],
+        sensitivity_map: Optional[SensitivityMap],
         thickness_correction: Optional[ThicknessCorrectionResult],
         absolute_calibration_result: Optional[AbsoluteCalibrationResult],
         empty_cell_scan_id: Optional[str],
@@ -848,6 +874,10 @@ def _build_metadata(
                 "independent_part_propagated_as_correlated_scale_component"
             ),
         }
+    result["sensitivity_correction"] = (
+        sensitivity_map.to_metadata() if sensitivity_map is not None
+        else {"status": "not_requested"}
+    )
     result["thickness_correction"] = {
         "enabled": config.apply_thickness,
         "status": (

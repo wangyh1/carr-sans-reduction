@@ -17,6 +17,8 @@ from sans_reduction.models.workflow import (
 )
 from sans_reduction.reduction import MaskDefinition, MaskRegion
 
+from .sensitivity import resolve_sensitivity_file
+
 
 _INSTRUMENT_FIELDS = frozenset({
     "schema_version",
@@ -151,7 +153,7 @@ def read_instrument_config(
     )
     _validate_fields(
         detector,
-        allowed=_DETECTOR_FIELDS,
+        allowed=_DETECTOR_FIELDS | {"sensitivity_file"},
         required=_DETECTOR_FIELDS,
         source=f"detector in {source_path}",
     )
@@ -226,6 +228,10 @@ def read_instrument_config(
             ),
             mask_definition=mask_definition,
             position_calibrations=tuple(calibrations),
+            sensitivity_file=(
+                resolve_sensitivity_file(detector["sensitivity_file"], source_path)
+                if "sensitivity_file" in detector else None
+            ),
         )
     except (TypeError, ValueError) as error:
         raise type(error)(

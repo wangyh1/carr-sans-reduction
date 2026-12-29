@@ -1,6 +1,6 @@
 # carr-sans-reduction
 
-将 CARR 堆 SANS 谱仪的 ASCII 探测器数据规约为一维 `I(q)`，并保存可追溯的 HDF5 快照。主流程支持归一化、相对立体角修正、透射率校正、空 Cell 扣除、厚度归一化、束挡阴影 mask，以及可选的空气直射束 I0 绝对标定。暗计数、探测器灵敏度和独立 blocked-beam 数值扣除尚未实现。
+将 CARR 堆 SANS 谱仪的 ASCII 探测器数据规约为一维 `I(q)`，并保存可追溯的 HDF5 快照。主流程支持探测器效率校正、归一化、相对立体角修正、透射率校正、空 Cell 扣除、厚度归一化、束挡阴影 mask，以及可选的空气直射束 I0 绝对标定。暗计数和独立 blocked-beam 数值扣除尚未实现。
 
 ## 安装
 
@@ -25,22 +25,32 @@ Windows 安装 GUI 依赖后，双击项目根目录的 [sans-reduction.bat](san
 python -m sans_reduction.gui
 ```
 
-工作台按“测量、几何标定、MASK、规约设置、结果”组织：
+同一样品在同一位置分段测量后，可在[原始扫描合并](docs/task-workflow.md#原始扫描合并)页选择多份扫描，校验并预览二维计数，再另存为一份可直接规约的 `.txt` 文件。
+
+工作台的规约操作如下。
 
 1. 添加测量，手动选择样品及所需参考扫描，填写样品名、厚度、波长和光阑。
-2. 在规约设置中确认探测器尺寸、像素尺寸及其来源；按需加载独立 MASK。
-3. 每次任务分别完成束心与样探距标定，检查结果后应用到所选测量。束心支持标样衍射环和直射束 ROI 计数质心；样探距支持标样衍射环和明确来源的 `offset + dtz`。`dtz` 是扫描头 `motor positions` 第一项，单位 mm。
+2. 在“谱仪配置”页核对探测器尺寸和像素尺寸。手动修改尺寸后，点击“应用探测器参数”。需要效率校正时，在同一页确认矩阵并勾选“探测器效率校正”。在“MASK”页检查固定 MASK。
+3. 每次任务分别完成束心与样探距标定，检查结果后应用到所选测量。两项标定均支持标样衍射环，环法预处理默认按 `monitor` 归一化。束心也可用直射束质心法，ROI 留空时使用全探测器的有效像素。样探距也可用 `offset + dtz`，只需输入已核准的 offset，程序从样品扫描头的 `motor positions` 第一项读取 dtz，单位均为 mm。
 4. 设置归一化、校正和 q 分箱，选择输出目录，先预检再规约所选或全部测量。
 
-“保存/读取规约配置”保存可复用的探测器基础参数和处理选项，不保存测量文件列表、MASK 路径或本次标定。新建任务需重新选择文件和应用标定。界面编辑的参数直接用于执行，无须先保存。
+“保存/读取规约配置”保存可复用的探测器基础参数和处理选项，不保存测量文件列表、MASK 路径或本次标定。新建任务需重新选择文件和应用标定。已生效的参数可直接用于执行，无须先保存。
 
-工作台的“导入旧版 YAML”菜单可按任意顺序分别导入仪器配置、批次配置和样品信息。仪器配置更新探测器参数和固定 MASK，批次配置更新规约选项，样品信息替换测量表。导入的测量需在当前任务完成标定。也可在 MASK 页单独导入仪器 YAML 中的 MASK 并导出为独立文件。
+工作台启动和新建任务时自动从 [`config/carr-sans-30m.yaml`](config/carr-sans-30m.yaml) 加载探测器参数和固定 MASK。需要更换仪器配置时，在“谱仪配置”页点击“选择仪器配置”。加载成功后参数直接生效。只需更换 MASK 时，可在 MASK 页单独导入。使用“读取规约配置”恢复处理选项，使用测量页的“导入测量”追加已导出的测量。
 
 详细操作、MASK 示例、条件输入和自测步骤见[工作台使用说明](docs/task-workflow.md)。命令行 `reduce-files` 和交互菜单的“选文件规约”也使用同一任务、标定与执行逻辑；参数见 `sans-reduce reduce-files --help`。
 
+### 探测器效率校正
+
+默认关闭。启用时，程序先合并同一角色的重复扫描，再逐像素乘以校正系数，然后进行 monitor、时间或无归一化处理。校正覆盖样品和空 Cell 散射、透射率与 I0 使用的直射束、直射束质心及标样衍射环标定。请在几何标定前确认开关和矩阵。
+
+默认仪器配置引用 [`config/C_rowcol.mask`](config/C_rowcol.mask)，来自 ³He 探测器 1932 mm 水标定的行列模型。矩阵为 128 × 128 的 ASCII 乘法系数，`nan` 对应的 1,264 个像素在启用时排除。请核实探测器和标定条件适用，避免对已经做过平场校正的数据重复校正。矩阵文件与“MASK”页的固定区域 YAML 分开使用。
+
+三份 YAML 入口在批次配置中设置 `apply_sensitivity: true`。仪器配置的 `detector.sensitivity_file` 相对于仪器 YAML 所在目录解析。使用预先写入的束心和样探距时，请核对它们与本次效率校正设置一致。
+
 ### 分享 GUI 源码
 
-保留目录结构，提供 `src/sans_reduction/`、`pyproject.toml`、`README.md`、`LICENSE` 和 `sans-reduction.bat`。接收方使用 Python 3.9 或以上版本，在解压后的根目录执行一次安装，然后双击启动脚本。
+保留目录结构，提供 `src/sans_reduction/`、`config/carr-sans-30m.yaml`、`config/C_rowcol.mask`、`pyproject.toml`、`README.md`、`LICENSE` 和 `sans-reduction.bat`。接收方使用 Python 3.9 或以上版本，在解压后的根目录执行一次安装，然后双击启动脚本。
 
 ```powershell
 python -m venv .venv
@@ -51,9 +61,9 @@ python -m venv .venv
 
 ### Windows 便携版
 
-将便携版 ZIP 完整解压到路径较短的可写目录，打开解压后的 `sans-reduce-gui` 文件夹，双击 `sans-reduce-gui.exe`。包内包含 Python 和 GUI 依赖，默认输出目录为程序旁的 `output`。
+将便携版 ZIP 完整解压到路径较短的可写目录，打开解压后的 `sans-reduction` 文件夹，双击 `sans-reduction.exe`。包内包含 Python 和 GUI 依赖，默认输出目录为程序旁的 `output`。
 
-维护者可在具备 PyInstaller、Hatchling、pytest 和 GUI 依赖的 Windows 构建环境运行 `.\scripts\build_release.ps1 -Gui`。脚本测试后将 ZIP 写入 `release/<版本>-gui/`。
+维护者可在具备 PyInstaller、Hatchling、pytest 和 GUI 依赖的 Windows 构建环境运行 `.\scripts\build_release.ps1 -Gui`。脚本测试后将 ZIP 写入 `release/<版本>-portable/`。
 
 ## 兼容入口：三份 YAML 批量规约
 

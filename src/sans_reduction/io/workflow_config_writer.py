@@ -44,6 +44,10 @@ def write_instrument_config(
 
     _require(config, InstrumentConfig, "config")
     document = _instrument_document(config)
+    if config.sensitivity_file is not None:
+        document["detector"]["sensitivity_file"] = _relative_posix(
+            Path(path).parent, Path(config.sensitivity_file),
+        )
     return _write_document(document, path, overwrite=overwrite)
 
 

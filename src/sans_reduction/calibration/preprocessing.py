@@ -6,9 +6,8 @@ from typing import Optional
 import numpy as np
 
 from sans_reduction.models import Scan
-from sans_reduction.reduction.normalization import (
-    normalize_detector_data,
-)
+from sans_reduction.reduction.normalization import normalize_scan_counts
+from sans_reduction.reduction.sensitivity_correction import SensitivityMap
 from sans_reduction.reduction.reference_subtraction import (
     subtract_empty_cell,
 )
@@ -34,6 +33,7 @@ def prepare_calibration_data(
         empty_cell_scattering: Optional[Scan] = None,
         normalization_mode: str = "none",
         valid_pixel_mask: Optional[np.ndarray] = None,
+        sensitivity_map: Optional[SensitivityMap] = None,
 ) -> CalibrationData:
     """Normalize a calibration scan, subtract background, and validate mask.
 
@@ -47,9 +47,13 @@ def prepare_calibration_data(
         valid_pixel_mask,
         detector_shape=sample_counts.shape,
     )
-    sample_normalization = normalize_detector_data(
+    if sensitivity_map is not None:
+        if not isinstance(sensitivity_map, SensitivityMap):
+            raise TypeError("sensitivity_map must be a SensitivityMap.")
+        mask = sensitivity_map.combine_mask(mask)
+    _, sample_normalization = normalize_scan_counts(
         sample_counts,
-        sample_counts.copy(),
+        sensitivity_map=sensitivity_map,
         normalization_mode=normalization_mode,
         monitor_counts=scan.monitor_counts,
         count_time_seconds=scan.count_time,
@@ -68,9 +72,9 @@ def prepare_calibration_data(
             raise ValueError(
                 "scan and empty-cell detector shapes must match."
             )
-        empty_cell_normalization = normalize_detector_data(
+        _, empty_cell_normalization = normalize_scan_counts(
             empty_cell_counts,
-            empty_cell_counts.copy(),
+            sensitivity_map=sensitivity_map,
             normalization_mode=normalization_mode,
             monitor_counts=empty_cell_scattering.monitor_counts,
             count_time_seconds=empty_cell_scattering.count_time,
@@ -93,7 +97,7 @@ def prepare_calibration_data(
         empty_cell_scan_id=empty_cell_scan_id,
         empty_cell_source_file=empty_cell_source_file,
         empty_cell_scale_factor=empty_cell_scale_factor,
-        mask_provided=mask_provided,
+        mask_provided=mask_provided or sensitivity_map is not None,
     )
 
 

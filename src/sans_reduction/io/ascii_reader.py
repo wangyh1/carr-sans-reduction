@@ -23,7 +23,7 @@ _MOTOR_POSITION_TOLERANCE_MM = 0.01
 _COUNT_TIME_TOLERANCE_S = 1e-6
 
 
-def read_ascii_scan(file_path: Union[str, Path]) -> Scan:
+def read_ascii_scan(file_path: Union[str, Path], *, strict: bool = False) -> Scan:
     """
     Read one ASCII SANS scan file.
 
@@ -31,6 +31,8 @@ def read_ascii_scan(file_path: Union[str, Path]) -> Scan:
     ----------
     file_path:
         Path to ASCII data file.
+    strict:
+        Reject duplicate header keys and missing detector cells before merging.
 
     Returns
     -------
@@ -38,6 +40,8 @@ def read_ascii_scan(file_path: Union[str, Path]) -> Scan:
         Parsed scan object.
     """
 
+    if not isinstance(strict, bool):
+        raise TypeError("strict must be a boolean.")
     path = Path(file_path)
     logger.debug("Reading ASCII scan: path=%s", path)
 
@@ -46,7 +50,7 @@ def read_ascii_scan(file_path: Union[str, Path]) -> Scan:
             f"File not found: {file_path}"
         )
 
-    header, matrix = _parse_ascii_file(path)
+    header, matrix = _parse_ascii_file(path, strict=strict)
 
     end_time = _pop_end_time(header)
     motor_positions = _pop_motor_positions(header)
@@ -83,7 +87,7 @@ def read_ascii_scan(file_path: Union[str, Path]) -> Scan:
     return scan
 
 
-def _parse_ascii_file(path: Path):
+def _parse_ascii_file(path: Path, *, strict: bool):
     """
     Parse ASCII file into header and matrix.
 
@@ -114,8 +118,8 @@ def _parse_ascii_file(path: Path):
             else:
                 matrix_lines.append(line)
 
-    header = _parse_header(header_lines)
-    matrix = _parse_matrix(matrix_lines)
+    header = _parse_header(header_lines, strict=strict)
+    matrix = _parse_matrix(matrix_lines, strict=strict)
 
     return header, matrix
 
@@ -129,7 +133,7 @@ def _is_separator_line(line):
     )
 
 
-def _parse_header(lines: List[str]) -> Dict[str, str]:
+def _parse_header(lines: List[str], *, strict: bool) -> Dict[str, str]:
     """
     Parse key=value header lines.
     """
@@ -140,8 +144,11 @@ def _parse_header(lines: List[str]) -> Dict[str, str]:
         if "=" not in line:
             continue
 
-        key, value = line.split("=",maxsplit=1)
-        parameters[key.strip()] = value.strip()
+        key, value = line.split("=", maxsplit=1)
+        key = key.strip()
+        if strict and key in parameters:
+            raise ValueError(f"扫描头字段重复：{key}。")
+        parameters[key] = value.strip()
 
     return parameters
 
@@ -287,15 +294,22 @@ def _pop_integer_parameter(
     return value
 
 
-def _parse_matrix(lines: List[str]):
+def _parse_matrix(lines: List[str], *, strict: bool):
     """
     Convert detector text into numpy array.
     """
 
     rows = []
 
-    for line in lines:
+    for index, line in enumerate(lines, start=1):
         values = line.split(",")
+        if strict:
+            if values[-1] == "":
+                values.pop()
+            if not values or any(not value.strip() for value in values):
+                raise ValueError(f"探测器矩阵第 {index} 行缺少像素计数。")
+            if rows and len(values) != len(rows[0]):
+                raise ValueError(f"探测器矩阵第 {index} 行与首行的像素数不一致。")
         row = [float(v.strip()) for v in values if v.strip()]
         rows.append(row)
 

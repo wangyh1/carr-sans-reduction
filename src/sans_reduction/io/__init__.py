@@ -1,4 +1,5 @@
 from .ascii_reader import read_ascii_scan
+from .ascii_writer import write_merged_scan
 from .calibration_writer import (
     format_beam_center_calibration,
     format_detector_distance_offset_calibration,
@@ -15,6 +16,7 @@ from .scan_group import (
     read_scan_group,
     resolve_scan_paths,
 )
+from .sensitivity import read_sensitivity_map
 from .snapshot_reader import read_iq_curve, read_measurement_summary
 from .snapshot_writer import (
     REDUCTION_SNAPSHOT_FORMAT_VERSION,
@@ -61,6 +63,7 @@ __all__ = [
     "read_measurement_summary",
     "read_scan_group",
     "read_sample_info",
+    "read_sensitivity_map",
     "resolve_workflow_reduction_config",
     "resolve_measurement_geometry",
     "resolve_scan_paths",
@@ -68,6 +71,7 @@ __all__ = [
     "write_instrument_config",
     "write_sample_info",
     "write_iq_curve",
+    "write_merged_scan",
     "write_beam_center_calibration",
     "write_detector_distance_offset_calibration",
     "write_transmission_calculation",

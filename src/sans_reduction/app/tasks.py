@@ -17,8 +17,10 @@ from sans_reduction.io import (
     load_workflow_context, read_ascii_scan, read_batch_config, read_instrument_config, read_sample_info,
 )
 from sans_reduction.io.scan_group import read_scan_group, detector_motor_position_mm, resolve_scan_paths
+from sans_reduction.io.sensitivity import load_sensitivity_map
 from sans_reduction.io.workflow_loader import WorkflowContext
 from sans_reduction.reduction.mask import MaskDefinition, compile_valid_pixel_mask
+from sans_reduction.reduction.sensitivity_correction import SensitivityMap
 from sans_reduction.calibration import calibrate_beam_center, calibrate_detector_distance_offset
 from sans_reduction.calibration.direct_center import calibrate_direct_center
 
@@ -43,12 +45,27 @@ def position(scan, profile: InstrumentProfile) -> int:
     return detector_motor_position_mm(scan, role="测量", index=profile.dtz_index)
 
 
+def calibration_mismatch(record: CalibrationRecord, task: TaskDraft) -> Optional[str]:
+    """Check calibration settings without reading files on the GUI thread."""
+
+    profile = task.profile
+    if profile is None or record.profile != replace(profile, sensitivity_file=record.profile.sensitivity_file):
+        return "探测器参数"
+    if record.method != "offset_plus_dtz" and (
+        record.apply_sensitivity != task.options.apply_sensitivity
+        or (record.apply_sensitivity and record.profile.sensitivity_file != profile.sensitivity_file)
+    ):
+        return "探测器效率校正"
+    return None
+
+
 def check_record(record: Optional[CalibrationRecord], task: TaskDraft,
                  row: MeasurementDraft, motor: int) -> None:
     if record is None:
         raise ValueError("缺少已应用的标定。")
-    if record.profile != task.profile or record.motor_position_mm != motor:
-        raise ValueError("标定的探测器参数或电机位置不匹配。")
+    mismatch = calibration_mismatch(record, task)
+    if mismatch or record.motor_position_mm != motor:
+        raise ValueError(f"标定的{mismatch or '电机位置'}不匹配，请重新标定。")
     if record.method != "offset_plus_dtz" and record.mask_digest != mask_digest(task):
         raise ValueError("MASK 已变化，标定失效。")
     if record.wavelength_angstrom is not None and record.wavelength_angstrom != row.wavelength_angstrom:
@@ -61,10 +78,24 @@ def check_record(record: Optional[CalibrationRecord], task: TaskDraft,
 
 
 def validate_task(task: TaskDraft, measurement_ids: Optional[Sequence[str]] = None) -> tuple[ValidationIssue, ...]:
+    issues, _ = _validate_inputs(task, measurement_ids)
+    return issues
+
+
+def _validate_inputs(
+        task: TaskDraft, measurement_ids: Optional[Sequence[str]] = None,
+) -> tuple[tuple[ValidationIssue, ...], Optional[SensitivityMap]]:
     ids = set(measurement_ids) if measurement_ids is not None else {r.id for r in task.measurements}
     issues = []
     if not ids or ids - {r.id for r in task.measurements}:
-        return (ValidationIssue("", "measurements", "请选择有效测量。"),)
+        return (ValidationIssue("", "measurements", "请选择有效测量。"),), None
+    sensitivity = None
+    if task.options.apply_sensitivity and task.profile is not None:
+        try:
+            mask = compile_valid_pixel_mask(mask_definition(task), detector_shape=task.profile.detector_shape)
+            sensitivity = load_sensitivity_map(True, task.profile.sensitivity_file, mask)
+        except (OSError, TypeError, ValueError) as error:
+            issues.append(ValidationIssue("", "sensitivity_file", str(error)))
     for row in task.measurements:
         if row.id not in ids:
             continue
@@ -79,22 +110,24 @@ def validate_task(task: TaskDraft, measurement_ids: Optional[Sequence[str]] = No
             motor = position(scan, task.profile)
             check_record(row.center, task, row, motor)
             check_record(row.distance, task, row, motor)
-            for name in ("subtract_blocked_beam", "subtract_dark_current", "apply_sensitivity"):
+            for name in ("subtract_blocked_beam", "subtract_dark_current"):
                 if getattr(task.options, name):
                     raise NotImplementedError(f"{name} 尚未实现。")
         except (OSError, TypeError, ValueError, NotImplementedError) as error:
             issues.append(ValidationIssue(row.id, "inputs", str(error)))
-    return tuple(issues)
+    return tuple(issues), sensitivity
 
 
 def freeze_task(task: TaskDraft, measurement_ids: Optional[Sequence[str]] = None) -> TaskSnapshot:
-    issues = validate_task(task, measurement_ids)
+    issues, sensitivity = _validate_inputs(task, measurement_ids)
     if issues:
         raise ValueError("\n".join(f"{i.measurement_id}: {i.message}" for i in issues))
     ids = None if measurement_ids is None else set(measurement_ids)
     task = replace(task, measurements=tuple(r for r in task.measurements if ids is None or r.id in ids))
     from sans_reduction.app.batch import _required_roles
     hashes = {}
+    if sensitivity is not None:
+        hashes[sensitivity.source_file] = sensitivity.source_sha256
     for row in task.measurements:
         for role in _required_roles(task.options):
             for path in getattr(row, role):
@@ -119,9 +152,12 @@ def workflow_contexts(snapshot: TaskSnapshot) -> list[WorkflowContext]:
     """Adapt each resolved row to the common batch preparation pipeline."""
     verify_sources(snapshot)
     task = snapshot.task
-    issues = validate_task(task)
+    issues, sensitivity = _validate_inputs(task)
     if issues:
         raise ValueError("\n".join(f"{i.measurement_id}: {i.message}" for i in issues))
+    if (sensitivity is not None
+            and dict(snapshot.source_hashes).get(sensitivity.source_file) != sensitivity.source_sha256):
+        raise ValueError("探测器效率校正矩阵已变化，请重新预检。")
     definition = mask_definition(task)
     mask = compile_valid_pixel_mask(definition)
     mask.setflags(write=False)
@@ -132,12 +168,14 @@ def workflow_contexts(snapshot: TaskSnapshot) -> list[WorkflowContext]:
             profile.instrument_id, profile.detector_shape, profile.pixel_size_x_mm,
             profile.pixel_size_y_mm, row.distance.values[0] - row.center.motor_position_mm,
             definition, (PositionCalibration(row.center.motor_position_mm, row.center.values),),
+            sensitivity_file=profile.sensitivity_file,
         )
         info = SampleInfo(profile.instrument_id,
                           ExperimentalConditions(row.sample_aperture_diameter_mm, row.wavelength_angstrom),
                           (row.measurement_info(),))
         contexts.append(WorkflowContext(None, None, Path(row.sample_scattering[0]),
-                                        instrument, task.options, info, mask, profile.dtz_index))
+                                        instrument, task.options, info, mask, profile.dtz_index,
+                                        sensitivity_map=sensitivity))
     return contexts
 
 
@@ -151,6 +189,7 @@ def run_calibration(task: TaskDraft, row: MeasurementDraft, method: str, *, path
     hashes = tuple((p, file_hash(p)) for p in sources)
     scan = read_scan_group(tuple(Path(p) for p in paths), scan_id="calibration", role="calibration") if paths else None
     background = read_scan_group(tuple(Path(p) for p in background_paths), scan_id="background", role="calibration background") if background_paths else None
+    sensitivity = None
     if method == "offset_plus_dtz":
         if isinstance(offset, bool) or not isinstance(offset, (float, int)) or not offset_source.strip():
             raise ValueError("请输入已核准 offset 及其来源。")
@@ -167,8 +206,12 @@ def run_calibration(task: TaskDraft, row: MeasurementDraft, method: str, *, path
         if scan is None or scan.detector_shape != profile.detector_shape:
             raise ValueError("标定文件缺失或探测器尺寸不匹配。")
         motor = position(scan, profile)
+        sensitivity = load_sensitivity_map(task.options.apply_sensitivity, profile.sensitivity_file, mask)
+        if sensitivity is not None:
+            hashes += ((sensitivity.source_file, sensitivity.source_sha256),)
         common = dict(pixel_size_x_mm=profile.pixel_size_x_mm,
                       pixel_size_y_mm=profile.pixel_size_y_mm, valid_pixel_mask=mask,
+                      sensitivity_map=sensitivity,
                       empty_cell_scattering=background, normalization_mode=normalization_mode)
         wavelength, center_id = None, None
         if method == "ring_center":
@@ -180,7 +223,8 @@ def run_calibration(task: TaskDraft, row: MeasurementDraft, method: str, *, path
         elif method == "direct_center":
             if background is not None:
                 raise ValueError("直射束计数质心法不执行背景扣除，请使用背景可忽略的完整束斑 ROI。")
-            result = calibrate_direct_center(scan, roi=roi, valid_pixel_mask=mask)
+            result = calibrate_direct_center(scan, roi=roi, valid_pixel_mask=mask,
+                                             sensitivity_map=sensitivity)
             values = (result.beam_center_x_pixel, result.beam_center_y_pixel)
             kind = "center"
         elif method == "ring_distance":
@@ -210,7 +254,8 @@ def run_calibration(task: TaskDraft, row: MeasurementDraft, method: str, *, path
         "beam_center_id": center_id,
     }
     return CalibrationRecord(kind, method, values, profile, digest, motor, hashes,
-                             wavelength, center_id, json.dumps(report, ensure_ascii=False))
+                             wavelength, center_id, json.dumps(report, ensure_ascii=False),
+                             apply_sensitivity=sensitivity is not None)
 
 
 def apply_calibration(task: TaskDraft, record: CalibrationRecord,
@@ -235,7 +280,7 @@ def apply_calibration(task: TaskDraft, record: CalibrationRecord,
 def _legacy_profile(instrument: InstrumentConfig, path: Union[str, Path]) -> InstrumentProfile:
     return InstrumentProfile(instrument.detector_shape, instrument.pixel_size_x_mm,
                              instrument.pixel_size_y_mm, str(Path(path).resolve()), 0,
-                             instrument.instrument_id)
+                             instrument.instrument_id, sensitivity_file=instrument.sensitivity_file)
 
 
 def _legacy_measurements(info: SampleInfo, path: Union[str, Path]) -> tuple[MeasurementDraft, ...]:

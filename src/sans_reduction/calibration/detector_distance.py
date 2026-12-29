@@ -13,6 +13,7 @@ from scipy.optimize import least_squares
 from scipy.signal import peak_widths
 
 from sans_reduction.models import Scan
+from sans_reduction.reduction.sensitivity_correction import SensitivityMap
 from .preprocessing import prepare_calibration_data
 
 
@@ -54,6 +55,7 @@ class DetectorDistanceOffsetCalibrationResult:
     empty_cell_scale_factor: Optional[float] = None
     mask_provided: bool = False
     valid_pixel_count: Optional[int] = None
+    sensitivity_map: Optional[SensitivityMap] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.source_scan_id, str):
@@ -220,13 +222,15 @@ class DetectorDistanceOffsetCalibrationResult:
 
         return {
             "format": "carr-sans-detector-distance-offset-calibration",
-            "format_version": 2,
+            "format_version": 3 if self.sensitivity_map is not None else 2,
             "method": self.method,
             "source": {
                 "scan_id": self.source_scan_id,
                 "file": self.source_file,
             },
             "processing": {
+                **({"sensitivity_correction": self.sensitivity_map.to_metadata()}
+                   if self.sensitivity_map is not None else {}),
                 "normalization": {
                     "mode": self.normalization_mode,
                     "sample_scale_factor": self.sample_scale_factor,
@@ -326,6 +330,7 @@ def calibrate_detector_distance_offset(
         empty_cell_scattering: Optional[Scan] = None,
         normalization_mode: str = "none",
         valid_pixel_mask: Optional[np.ndarray] = None,
+        sensitivity_map: Optional[SensitivityMap] = None,
         reference_d_spacing_angstrom: Real = (
             SILVER_BEHENATE_D_SPACING_ANGSTROM
         ),
@@ -345,6 +350,7 @@ def calibrate_detector_distance_offset(
         empty_cell_scattering=empty_cell_scattering,
         normalization_mode=normalization_mode,
         valid_pixel_mask=valid_pixel_mask,
+        sensitivity_map=sensitivity_map,
     )
     data = prepared.intensity
     detector_shape = data.shape
@@ -428,6 +434,7 @@ def calibrate_detector_distance_offset(
         ),
         offset_standard_error_mm=distance_standard_error,
         normalization_mode=prepared.normalization_mode,
+        sensitivity_map=sensitivity_map,
         sample_scale_factor=prepared.sample_scale_factor,
         empty_cell_scan_id=prepared.empty_cell_scan_id,
         empty_cell_source_file=prepared.empty_cell_source_file,

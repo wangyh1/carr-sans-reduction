@@ -6,6 +6,7 @@ detector:
   shape: [128, 128]
   pixel_size_mm: [5.1, 5.1]
   detector_distance_offset_mm: 988.4
+  sensitivity_file: C_rowcol.mask
 
   mask:
     regions:

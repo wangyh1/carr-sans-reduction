@@ -7,6 +7,10 @@ from typing import Optional
 
 import numpy as np
 
+from .sensitivity_correction import (
+    SensitivityCorrectionResult, SensitivityMap, apply_sensitivity_correction,
+)
+
 
 MONITOR_REFERENCE_COUNTS = 1_000_000
 TIME_REFERENCE_SECONDS = 3_600
@@ -98,6 +102,32 @@ class NormalizationResult:
             "relative_scale_uncertainty",
             relative_scale_uncertainty,
         )
+
+
+def normalize_scan_counts(
+        raw_counts: np.ndarray,
+        *,
+        sensitivity_map: Optional[SensitivityMap],
+        normalization_mode: str,
+        monitor_counts: Optional[int],
+        count_time_seconds: Optional[int],
+) -> tuple[Optional[SensitivityCorrectionResult], NormalizationResult]:
+    """Correct detector response before applying a shared normalization."""
+
+    correction = None
+    intensity = variance = raw_counts
+    if sensitivity_map is not None:
+        correction = apply_sensitivity_correction(
+            raw_counts, sensitivity_map=sensitivity_map,
+        )
+        intensity, variance = correction.intensity, correction.variance
+    normalized = normalize_detector_data(
+        intensity, variance,
+        normalization_mode=normalization_mode,
+        monitor_counts=monitor_counts,
+        count_time_seconds=count_time_seconds,
+    )
+    return correction, normalized
 
 
 def normalize_detector_data(
@@ -313,4 +343,5 @@ __all__ = [
     "NormalizationResult",
     "TIME_REFERENCE_SECONDS",
     "normalize_detector_data",
+    "normalize_scan_counts",
 ]

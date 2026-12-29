@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 import math
 from numbers import Integral, Real
+from pathlib import Path
 from typing import Any, ClassVar, Optional, Union
 
 from sans_reduction.reduction.mask import MaskDefinition
@@ -45,9 +46,11 @@ class InstrumentConfig:
     mask_definition: MaskDefinition
     position_calibrations: tuple[PositionCalibration, ...]
     schema_version: int = 1
+    sensitivity_file: Optional[str] = None
 
     def __post_init__(self) -> None:
         _validate_schema_version(self.schema_version)
+        _validate_sensitivity_file(self.sensitivity_file)
         instrument_id = _as_instrument_id(self.instrument_id)
         shape = _as_detector_shape(self.detector_shape)
         pixel_size_x = _as_positive_float(
@@ -153,6 +156,8 @@ class InstrumentConfig:
                 "detector_distance_offset_mm": (
                     self.detector_distance_offset_mm
                 ),
+                **({"sensitivity_file": self.sensitivity_file}
+                   if self.sensitivity_file is not None else {}),
                 "mask": {
                     "regions": [
                         region.to_dict()
@@ -535,6 +540,18 @@ def _validate_schema_version(value: Any, *, expected: int = 1) -> None:
         raise TypeError("schema_version must be an integer.")
     if int(value) != expected:
         raise ValueError(f"schema_version must be {expected}.")
+
+
+def _validate_sensitivity_file(value: Optional[str]) -> None:
+    """The YAML reader resolves calibration paths against their document."""
+
+    if value is None:
+        return
+    if not isinstance(value, str):
+        raise TypeError("sensitivity_file must be a string.")
+    path = Path(value)
+    if not path.is_absolute() or path.suffix.lower() != ".mask":
+        raise ValueError("sensitivity_file must resolve to an absolute .mask path.")
 
 
 def _as_instrument_id(value: Any) -> str:

@@ -9,6 +9,7 @@ import math
 
 from sans_reduction.models.workflow import (
     BatchConfig, CARR_SANS_INSTRUMENT_ID, MeasurementInfo,
+    _validate_sensitivity_file,
 )
 from sans_reduction.reduction.mask import MaskDefinition
 
@@ -25,8 +26,10 @@ class InstrumentProfile:
     source: str
     dtz_index: int
     instrument_id: str = CARR_SANS_INSTRUMENT_ID
+    sensitivity_file: Optional[str] = None
 
     def __post_init__(self) -> None:
+        _validate_sensitivity_file(self.sensitivity_file)
         shape = MaskDefinition(self.detector_shape, ()).detector_shape
         object.__setattr__(self, "detector_shape", shape)
         for name in ("pixel_size_x_mm", "pixel_size_y_mm"):
@@ -58,10 +61,15 @@ class CalibrationRecord:
     beam_center_id: Optional[str] = None
     report_json: str = "{}"
     id: str = field(default_factory=lambda: uuid4().hex)
+    apply_sensitivity: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.profile, InstrumentProfile):
             raise TypeError("profile must be InstrumentProfile.")
+        if not isinstance(self.apply_sensitivity, bool):
+            raise TypeError("apply_sensitivity must be a boolean.")
+        if self.apply_sensitivity and self.profile.sensitivity_file not in dict(self.sources):
+            raise ValueError("Missing sensitivity calibration source.")
         if type(self.motor_position_mm) is not int:
             raise TypeError("motor_position_mm must be an integer in mm.")
         if not isinstance(self.report_json, str):

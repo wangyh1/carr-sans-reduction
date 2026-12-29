@@ -16,6 +16,7 @@ from .beamstop_mask import BeamstopMaskResult
 from .config import ReductionConfig
 from .normalization import NormalizationResult
 from .q_range import ResolvedQRange
+from .sensitivity_correction import SensitivityCorrectionResult, SensitivityMap
 from .solid_angle_correction import SolidAngleCorrectionResult
 from .thickness_correction import ThicknessCorrectionResult
 from .transmission_correction import TransmissionCorrectionResult
@@ -36,6 +37,7 @@ class ReductionInputs:
     empty_cell_scattering: Optional[Scan] = None
     blocked_beam: Optional[Scan] = None
     valid_pixel_mask: Optional[np.ndarray] = None
+    sensitivity_map: Optional[SensitivityMap] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.sample_scattering, Scan):
@@ -44,6 +46,11 @@ class ReductionInputs:
             value = getattr(self, name)
             if value is not None and not isinstance(value, Scan):
                 raise TypeError(f"{name} must be a Scan or None.")
+        if self.sensitivity_map is not None:
+            if not isinstance(self.sensitivity_map, SensitivityMap):
+                raise TypeError("sensitivity_map must be a SensitivityMap or None.")
+            if self.sensitivity_map.coefficients.shape != self.sample_scattering.detector_shape:
+                raise ValueError("sensitivity_map must match the sample detector shape.")
         mask = self.valid_pixel_mask
         if mask is not None:
             if not isinstance(mask, np.ndarray):
@@ -155,6 +162,8 @@ class ReductionResult:
     ] = None
     thickness_correction: Optional[ThicknessCorrectionResult] = None
     absolute_calibration: Optional[AbsoluteCalibrationResult] = None
+    sensitivity_correction: Optional[SensitivityCorrectionResult] = None
+    empty_cell_sensitivity_correction: Optional[SensitivityCorrectionResult] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.sample_scan, ScanSnapshot):
@@ -306,6 +315,23 @@ class ReductionResult:
                 "auto_mask_beamstop."
             )
         expected_valid_mask = configured_valid_pixel_mask.copy()
+        sensitivity = self.sensitivity_correction
+        if self.config.apply_sensitivity != (sensitivity is not None):
+            raise ValueError("sensitivity result state must match apply_sensitivity.")
+        if sensitivity is not None:
+            if not isinstance(sensitivity, SensitivityCorrectionResult):
+                raise TypeError("sensitivity_correction must be a SensitivityCorrectionResult.")
+            expected_valid_mask = sensitivity.sensitivity_map.combine_mask(expected_valid_mask)
+        empty_sensitivity = self.empty_cell_sensitivity_correction
+        if (self.config.apply_sensitivity and self.config.subtract_empty_cell) != (
+            empty_sensitivity is not None
+        ):
+            raise ValueError("empty-cell sensitivity result must match configured corrections.")
+        if empty_sensitivity is not None:
+            if not isinstance(empty_sensitivity, SensitivityCorrectionResult):
+                raise TypeError("invalid empty_cell_sensitivity_correction.")
+            if empty_sensitivity.sensitivity_map is not sensitivity.sensitivity_map:
+                raise ValueError("sample and empty cell must share the sensitivity map.")
         if self.beamstop_detection is not None:
             if (
                 self.beamstop_detection.beamstop_mask.shape
@@ -320,7 +346,7 @@ class ReductionResult:
         if not np.array_equal(valid_pixel_mask, expected_valid_mask):
             raise ValueError(
                 "valid_pixel_mask must be the intersection of the "
-                "configured mask and inverse beamstop mask."
+                "configured mask, sensitivity mask and inverse beamstop mask."
             )
         if self.normalization.intensity.shape != raw_counts.shape:
             raise ValueError(

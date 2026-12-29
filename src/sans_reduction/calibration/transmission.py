@@ -16,9 +16,8 @@ from scipy.ndimage import (
 )
 
 from sans_reduction.models import Scan
-from sans_reduction.reduction.normalization import (
-    normalize_detector_data,
-)
+from sans_reduction.reduction.normalization import normalize_scan_counts
+from sans_reduction.reduction.sensitivity_correction import SensitivityMap
 
 
 DEFAULT_TRANSMISSION_THRESHOLD_RATIO = 0.3
@@ -63,6 +62,9 @@ class TransmissionResult:
     mask_provided: bool
     valid_pixel_count: int
     method: str = _TRANSMISSION_METHOD
+    sensitivity_map: Optional[SensitivityMap] = None
+    direct_normalized_variance: Optional[float] = None
+    transmitted_normalized_variance: Optional[float] = None
 
     def __post_init__(self) -> None:
         direct_scan_id = _as_non_empty_string(
@@ -194,6 +196,15 @@ class TransmissionResult:
             )
 
         roi_mask = _as_roi_mask(self.roi_mask, detector_shape)
+        if self.sensitivity_map is not None:
+            if not isinstance(self.sensitivity_map, SensitivityMap):
+                raise TypeError("sensitivity_map must be a SensitivityMap.")
+            if not np.array_equal(self.sensitivity_map.combine_mask(roi_mask), roi_mask):
+                raise ValueError("ROI includes pixels without sensitivity calibration.")
+        for name in ("direct_normalized_variance", "transmitted_normalized_variance"):
+            value = getattr(self, name)
+            if value is not None or self.sensitivity_map is not None:
+                object.__setattr__(self, name, _as_positive_finite_float(name, value))
 
         roi_mask.setflags(write=False)
         object.__setattr__(self, "direct_scan_id", direct_scan_id)
@@ -274,7 +285,11 @@ class TransmissionResult:
             raise TypeError("shared_direct_reference must be a boolean.")
         if not shared_direct_reference:
             return self.relative_statistical_uncertainty
-        variance = 1.0 / self.transmitted_raw_integral
+        variance = (
+            1.0 / self.transmitted_raw_integral
+            if self.sensitivity_map is None else
+            self.transmitted_normalized_variance / self.transmitted_normalized_integral ** 2
+        )
         if self.normalization_mode == "monitor":
             variance += 1.0 / self.transmitted_reference_value
         return math.sqrt(variance)
@@ -285,7 +300,7 @@ class TransmissionResult:
         y_pixel, x_pixel = np.nonzero(self.roi_mask)
         return {
             "format": "carr-sans-transmission-calculation",
-            "format_version": 1,
+            "format_version": 2 if self.sensitivity_map is not None else 1,
             "method": self.method,
             "source": {
                 "direct_beam": {
@@ -306,6 +321,8 @@ class TransmissionResult:
                 },
             },
             "processing": {
+                **({"sensitivity_correction": self.sensitivity_map.to_metadata()}
+                   if self.sensitivity_map is not None else {}),
                 "normalization": {
                     "mode": self.normalization_mode,
                     "reference_target": (
@@ -355,6 +372,10 @@ class TransmissionResult:
                 ],
             },
             "integrals": {
+                **({
+                    "direct_normalized_variance": self.direct_normalized_variance,
+                    "transmitted_normalized_variance": self.transmitted_normalized_variance,
+                } if self.sensitivity_map is not None else {}),
                 "direct_raw_counts": self.direct_raw_integral,
                 "transmitted_raw_counts": (
                     self.transmitted_raw_integral
@@ -387,6 +408,7 @@ def calculate_transmission(
         *,
         normalization_mode: str = "monitor",
         valid_pixel_mask: Optional[np.ndarray] = None,
+        sensitivity_map: Optional[SensitivityMap] = None,
         threshold_ratio: Real = DEFAULT_TRANSMISSION_THRESHOLD_RATIO,
         morphology_size: int = DEFAULT_TRANSMISSION_MORPHOLOGY_SIZE,
         smoothing_sigma_pixels: Real = (
@@ -398,8 +420,8 @@ def calculate_transmission(
 ) -> TransmissionResult:
     """Calculate one sample or empty-cell transmission measurement.
 
-    The beam ROI is derived from the direct-beam raw counts and is applied
-    unchanged to both measurements.  Detector values are normalized using
+    The beam ROI is derived from the direct beam after optional efficiency
+    correction and shared by both measurements. Values are normalized using
     the selected monitor/time/none mode before integration.  No background
     estimate or subtraction is performed.
     """
@@ -437,6 +459,22 @@ def calculate_transmission(
             "dimension."
         )
 
+    direct_correction, direct_normalization = normalize_scan_counts(
+        direct_counts,
+        sensitivity_map=sensitivity_map,
+        normalization_mode=normalization_mode,
+        monitor_counts=direct_beam.monitor_counts,
+        count_time_seconds=direct_beam.count_time,
+    )
+    _, transmitted_normalization = normalize_scan_counts(
+        transmitted_counts,
+        sensitivity_map=sensitivity_map,
+        normalization_mode=normalization_mode,
+        monitor_counts=transmitted_beam.monitor_counts,
+        count_time_seconds=transmitted_beam.count_time,
+    )
+    if sensitivity_map is not None:
+        mask = sensitivity_map.combine_mask(mask)
     (
         roi_mask,
         direct_max,
@@ -444,26 +482,12 @@ def calculate_transmission(
         segmentation_peak,
         threshold,
     ) = _build_shared_roi(
-        direct_counts,
+        direct_counts if direct_correction is None else direct_correction.intensity,
         valid_pixel_mask=mask,
         threshold_ratio=ratio,
         morphology_size=size,
         smoothing_sigma_pixels=smoothing_sigma,
         roi_dilation_iterations=dilation_iterations,
-    )
-    direct_normalization = normalize_detector_data(
-        direct_counts,
-        direct_counts.copy(),
-        normalization_mode=normalization_mode,
-        monitor_counts=direct_beam.monitor_counts,
-        count_time_seconds=direct_beam.count_time,
-    )
-    transmitted_normalization = normalize_detector_data(
-        transmitted_counts,
-        transmitted_counts.copy(),
-        normalization_mode=normalization_mode,
-        monitor_counts=transmitted_beam.monitor_counts,
-        count_time_seconds=transmitted_beam.count_time,
     )
 
     direct_raw_integral = _sum_roi(
@@ -541,6 +565,9 @@ def calculate_transmission(
         transmitted_raw_integral=transmitted_raw_integral,
         direct_normalized_integral=direct_integral,
         transmitted_normalized_integral=transmitted_integral,
+        direct_normalized_variance=direct_variance,
+        transmitted_normalized_variance=transmitted_variance,
+        sensitivity_map=sensitivity_map,
         transmission=transmission,
         statistical_standard_uncertainty=standard_uncertainty,
         relative_statistical_uncertainty=relative_uncertainty,
@@ -553,7 +580,7 @@ def calculate_transmission(
         segmentation_baseline_count=segmentation_baseline,
         segmentation_peak_count=segmentation_peak,
         threshold_count=threshold,
-        mask_provided=mask_provided,
+        mask_provided=mask_provided or sensitivity_map is not None,
         valid_pixel_count=int(np.count_nonzero(mask)),
     )
 

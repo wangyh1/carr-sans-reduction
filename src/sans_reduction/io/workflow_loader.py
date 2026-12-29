@@ -16,10 +16,11 @@ from sans_reduction.models.workflow import (
     MeasurementInfo,
     SampleInfo,
 )
-from sans_reduction.reduction import ReductionConfig, compile_valid_pixel_mask
+from sans_reduction.reduction import ReductionConfig, SensitivityMap, compile_valid_pixel_mask
 
 from .ascii_reader import read_ascii_scan
 from .output_naming import build_output_stem
+from .sensitivity import load_sensitivity_map
 from .scan_group import (
     combine_scans,
     detector_motor_position_mm,
@@ -53,6 +54,7 @@ class WorkflowContext:
     sample_info: SampleInfo
     valid_pixel_mask: np.ndarray
     dtz_index: int = 0
+    sensitivity_map: Optional[SensitivityMap] = None
 
 
 @dataclass(frozen=True)
@@ -126,6 +128,9 @@ def load_workflow_context(
         batch=batch,
         sample_info=sample_info,
         valid_pixel_mask=valid_pixel_mask,
+        sensitivity_map=load_sensitivity_map(
+            batch.apply_sensitivity, instrument.sensitivity_file, valid_pixel_mask,
+        ),
     )
 
 

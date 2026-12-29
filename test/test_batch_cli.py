@@ -183,7 +183,7 @@ def test_batch_reduce_generates_excel_name_and_archives_provenance(
     )
     with h5py.File(snapshot, "r") as archive:
         assert archive.attrs["sample_scan_id"] == stem
-        assert archive.attrs["format_version"] == 12
+        assert archive.attrs["format_version"] == 13
         assert archive["result"].attrs["intensity_unit"] == (
             "counts_per_mm"
         )

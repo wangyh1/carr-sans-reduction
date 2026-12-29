@@ -11,6 +11,7 @@ __pycache__/
 # Local AI handoff notes
 .agents/
 .dsh/
+.minimax/
 
 # Logs
 logs/
@@ -28,3 +29,6 @@ config/*
 !config/batch.yaml
 !config/sample_info_example.yaml
 !config/carr-sans-30m.yaml
+!config/C_rowcol.mask
+
+AGENTS.md
