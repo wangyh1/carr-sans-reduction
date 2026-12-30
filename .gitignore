@@ -1,28 +1,24 @@
-# Python
-.venv
+# Python environment and caches
+.venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/
 
-# IDE
-.idea/
-.vscode/
+# Build and release artifacts
+build/
+dist/
+release/
 
-# Local AI handoff notes
-.agents/
-.dsh/
-.minimax/
-
-# Logs
+# Logs and generated files
 logs/
 *.log
-
-# Generated files
 output/
-reference/
+docs/diagrams/
+
+# Measurement and reference data
 data/
-docs/diagrams
-release/
+reference/
+reference_data/
 
 # Only keep reusable configuration templates under version control
 config/*
@@ -30,5 +26,3 @@ config/*
 !config/sample_info_example.yaml
 !config/carr-sans-30m.yaml
 !config/C_rowcol.mask
-
-AGENTS.md
