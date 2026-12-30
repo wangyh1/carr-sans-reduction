@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Build and verify a Windows one-folder release. Use -Gui for a portable GUI ZIP.
+Build and verify a Windows one-folder release. Use -Gui for a GUI ZIP.
 
 .DESCRIPTION
 Run from any directory. The project environment must already contain
@@ -53,14 +53,13 @@ $pythonPath = (Resolve-Path -LiteralPath $pythonPath).Path
 
 $releaseRoot = Join-Path $projectRoot "release"
 $bundleName = if ($Gui) { "sans-reduction" } else { "sans-reduce" }
-$releaseName = if ($Gui) { "$packageVersion-portable" } else { $packageVersion }
-$versionRoot = Join-Path $releaseRoot $releaseName
+$versionRoot = Join-Path $releaseRoot $packageVersion
 if (Test-Path -LiteralPath $versionRoot) {
     throw "Release output already exists; refusing to overwrite: $versionRoot"
 }
 
 $buildRoot = Join-Path $releaseRoot (
-    ".build-$releaseName-" + (Get-Date -Format "yyyyMMdd-HHmmss")
+    ".build-$packageVersion-" + (Get-Date -Format "yyyyMMdd-HHmmss")
 )
 $specName = if ($Gui) { "sans-reduce-gui.spec" } else { "sans-reduce.spec" }
 $specFile = Join-Path $PSScriptRoot $specName
@@ -117,6 +116,12 @@ try {
         -Destination $bundleRoot -ErrorAction Stop
     Copy-Item -LiteralPath (Join-Path $projectRoot "README.md") `
         -Destination $bundleRoot -ErrorAction Stop
+    $docsRoot = Join-Path $bundleRoot "docs"
+    New-Item -ItemType Directory -Path $docsRoot -ErrorAction Stop | Out-Null
+    foreach ($guide in @("task-workflow.md", "developer-guide.md")) {
+        Copy-Item -LiteralPath (Join-Path $projectRoot "docs\$guide") `
+            -Destination $docsRoot -ErrorAction Stop
+    }
 
     if ($Gui) {
         $env:QT_QPA_PLATFORM = "offscreen"
@@ -131,9 +136,9 @@ try {
         & $pythonPath -c 'import shutil,sys; shutil.make_archive(sys.argv[1], "zip", root_dir=sys.argv[2], base_dir=sys.argv[3])' `
             $archive $versionRoot $bundleName
         if ($LASTEXITCODE -ne 0) {
-            throw "Creating the portable GUI ZIP failed."
+            throw "Creating the GUI ZIP failed."
         }
-        Write-Host "Portable GUI ZIP: $archive.zip"
+        Write-Host "GUI ZIP: $archive.zip"
     } else {
         & $executable --help | Out-Null
         if ($LASTEXITCODE -ne 0) {

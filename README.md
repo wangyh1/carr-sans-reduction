@@ -1,119 +1,124 @@
-# carr-sans-reduction
+# CARR SANS 数据规约
 
-将 CARR 堆 SANS 谱仪的 ASCII 探测器数据规约为一维 `I(q)`，并保存可追溯的 HDF5 快照。主流程支持探测器效率校正、归一化、相对立体角修正、透射率校正、空 Cell 扣除、厚度归一化、束挡阴影 mask，以及可选的空气直射束 I0 绝对标定。暗计数和独立 blocked-beam 数值扣除尚未实现。
+将 CARR 30 m 小角中子散射谱仪的 ASCII 扫描（`.txt`）规约为一维 **I(q) 曲线**。每条测量生成一份可直接绘图的 `.dat` 和一份供复核的 `.h5` 快照。
 
-## 安装
+第一次处理实验数据，建议使用 Windows 工作台。已有三份 YAML 配置的用户可以直接使用[命令行批量规约](#命令行批量规约)。
 
-在项目根目录创建环境并安装：
+## 启动工作台
 
-```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -e .
-```
+### Windows 发行版
 
-图形界面使用 `python -m pip install -e ".[gui]"` 安装。
-开发测试使用 `python -m pip install -e ".[dev,gui]"` 和 `python -m pytest -q`。
+1. 将 `carr-sans-reduction-0.4.0-windows.zip` 完整解压到可写目录。
+2. 打开 `sans-reduction` 文件夹，双击 `sans-reduction.exe`。无需另装 Python。请保留程序旁的 `_internal`、`config` 和 `docs` 文件夹。
+3. 查看底部状态栏，确认已加载 `carr-sans-30m.yaml`。如加载失败，在“谱仪配置”中点击“选择仪器配置”，重新选择有效的仪器 YAML。
 
-## 图形界面与文件选择
+### 从源码运行
 
-Windows 安装 GUI 依赖后，双击项目根目录的 [sans-reduction.bat](sans-reduction.bat) 即可打开工作台。脚本优先使用项目的 `.venv`，也可使用命令行中的 `python`。
-
-也可在已安装 GUI 依赖的环境中运行以下命令，或运行 `sans-reduce-gui`。
-
-```powershell
-python -m sans_reduction.gui
-```
-
-同一样品在同一位置分段测量后，可在[原始扫描合并](docs/task-workflow.md#原始扫描合并)页选择多份扫描，校验并预览二维计数，再另存为一份可直接规约的 `.txt` 文件。
-
-工作台的规约操作如下。
-
-1. 添加测量，手动选择样品及所需参考扫描，填写样品名、厚度、波长和光阑。
-2. 在“谱仪配置”页核对探测器尺寸和像素尺寸。手动修改尺寸后，点击“应用探测器参数”。需要效率校正时，在同一页确认矩阵并勾选“探测器效率校正”。在“MASK”页检查固定 MASK。
-3. 每次任务分别完成束心与样探距标定，检查结果后应用到所选测量。两项标定均支持标样衍射环，环法预处理默认按 `monitor` 归一化。束心也可用直射束质心法，ROI 留空时使用全探测器的有效像素。样探距也可用 `offset + dtz`，只需输入已核准的 offset，程序从样品扫描头的 `motor positions` 第一项读取 dtz，单位均为 mm。
-4. 设置归一化、校正和 q 分箱，选择输出目录，先预检再规约所选或全部测量。
-
-“保存/读取规约配置”保存可复用的探测器基础参数和处理选项，不保存测量文件列表、MASK 路径或本次标定。新建任务需重新选择文件和应用标定。已生效的参数可直接用于执行，无须先保存。
-
-工作台启动和新建任务时自动从 [`config/carr-sans-30m.yaml`](config/carr-sans-30m.yaml) 加载探测器参数和固定 MASK。需要更换仪器配置时，在“谱仪配置”页点击“选择仪器配置”。加载成功后参数直接生效。只需更换 MASK 时，可在 MASK 页单独导入。使用“读取规约配置”恢复处理选项，使用测量页的“导入测量”追加已导出的测量。
-
-详细操作、MASK 示例、条件输入和自测步骤见[工作台使用说明](docs/task-workflow.md)。命令行 `reduce-files` 和交互菜单的“选文件规约”也使用同一任务、标定与执行逻辑；参数见 `sans-reduce reduce-files --help`。
-
-### 探测器效率校正
-
-默认关闭。启用时，程序先合并同一角色的重复扫描，再逐像素乘以校正系数，然后进行 monitor、时间或无归一化处理。校正覆盖样品和空 Cell 散射、透射率与 I0 使用的直射束、直射束质心及标样衍射环标定。请在几何标定前确认开关和矩阵。
-
-默认仪器配置引用 [`config/C_rowcol.mask`](config/C_rowcol.mask)，来自 ³He 探测器 1932 mm 水标定的行列模型。矩阵为 128 × 128 的 ASCII 乘法系数，`nan` 对应的 1,264 个像素在启用时排除。请核实探测器和标定条件适用，避免对已经做过平场校正的数据重复校正。矩阵文件与“MASK”页的固定区域 YAML 分开使用。
-
-三份 YAML 入口在批次配置中设置 `apply_sensitivity: true`。仪器配置的 `detector.sensitivity_file` 相对于仪器 YAML 所在目录解析。使用预先写入的束心和样探距时，请核对它们与本次效率校正设置一致。
-
-### 分享 GUI 源码
-
-保留目录结构，提供 `src/sans_reduction/`、`config/carr-sans-30m.yaml`、`config/C_rowcol.mask`、`pyproject.toml`、`README.md`、`LICENSE` 和 `sans-reduction.bat`。接收方使用 Python 3.9 或以上版本，在解压后的根目录执行一次安装，然后双击启动脚本。
+项目要求 Python 3.9 或以上版本。在项目根目录打开 PowerShell，执行以下命令。
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install ".[gui]"
+.\.venv\Scripts\python.exe -m pip install -e ".[gui]"
+.\.venv\Scripts\python.exe -m sans_reduction.gui
 ```
 
-如需复现实验，再附上对应的 YAML、原始扫描及标定扫描。旧版 YAML 模板可从 `config/` 选取。测量导出 YAML 保存扫描路径，请让路径指向接收方可访问的文件。
+以后可双击根目录的 `sans-reduction.bat`。从命令行启动时，请在项目根目录运行，确保程序能找到 `config`。仅使用命令行时，可将安装命令中的 `".[gui]"` 换成 `.`。
 
-### Windows 便携版
+## 完成一次规约
 
-将便携版 ZIP 完整解压到路径较短的可写目录，打开解压后的 `sans-reduction` 文件夹，双击 `sans-reduction.exe`。包内包含 Python 和 GUI 依赖，默认输出目录为程序旁的 `output`。
+### 1. 添加测量和扫描
 
-维护者可在具备 PyInstaller、Hatchling、pytest 和 GUI 依赖的 Windows 构建环境运行 `.\scripts\build_release.ps1 -Gui`。脚本测试后将 ZIP 写入 `release/<版本>-portable/`。
+在“测量”页点击“添加测量”。每个样品在每个探测器位置单独占一行。填写样品名、厚度（mm）、波长（Å）和样品处光阑直径（mm）。点击“选择文件…”指定扫描，用“查看样品数据”核对二维计数。
 
-## 兼容入口：三份 YAML 批量规约
+| 计划执行的操作 | 为该行准备的输入 |
+| --- | --- |
+| 所有测量 | 样品散射、上述四项信息，以及本次任务的束心和样探距标定 |
+| 扣除空 Cell | 追加空 Cell 散射 |
+| 透射率校正 | 追加样品直射束和空气直射束 |
+| 同时扣空 Cell 和校正透射率 | 再追加空 Cell 直射束 |
+| 直射束 I0 绝对标定 | 同时开启透射率校正和厚度归一化，填写空气直射束衰减片透过率。未使用衰减片时明确填 `1.0` |
 
-已有 CLI 工作流仍可使用三份配置模板：
+同一样品、同一位置的分段扫描可在同一个输入框中多选。若要保存合并后的原始数据，进入“原始扫描合并”，添加至少两份扫描，执行“校验并预览”，核对实验条件后另存为新的 `.txt`。规约时在合并文件和原始分段中选用一组，避免重复计数。
 
-- [`config/carr-sans-30m.yaml`](config/carr-sans-30m.yaml)：仪器几何、位置标定和探测器 mask。
-- [`config/batch.yaml`](config/batch.yaml)：本批次的归一化、校正开关、q 分箱及束斑 ROI 参数。
-- [`config/sample_info_example.yaml`](config/sample_info_example.yaml)：波长、光阑，以及每条测量的样品、厚度和扫描文件。
+### 2. 核对探测器和 MASK
 
-先复制并填写样品信息模板，再运行：
+- **谱仪配置**　启动和新建任务时自动加载[默认仪器配置](config/carr-sans-30m.yaml)。选择其他仪器 YAML 后，探测器参数和固定 MASK 立即生效。手动修改宽度、高度或像素尺寸后，点击“应用探测器参数”。这只更新当前任务，原仪器文件保持不变。
+- **探测器效率校正**　默认关闭。预览[随附矩阵](config/C_rowcol.mask)后，确认它适用于当前探测器和实验条件，再勾选开关。已做过平场校正的数据请避免重复校正。
+- **MASK**　检查红色无效像素区域。需要时可单独加载、导出或清除固定 MASK。独立 MASK 使用 YAML，效率矩阵使用数值文件，两者请分别选择。
 
-```powershell
-sans-reduce reduce `
-  --instrument-config config/carr-sans-30m.yaml `
-  --batch-config config/batch.yaml `
-  --sample-info config/my_measurements.yaml
-```
+### 3. 标定束心和样探距
 
-在交互终端中不带参数运行 `sans-reduce`，或双击 Windows 单文件夹发行版的
-`sans-reduce.exe`，会打开操作菜单；原有带参数命令保持不变。
+先在测量列表选中适用的行，再进入“几何标定”。**束心和样探距各做一次**“计算标定 → 核对预览与报告 → 应用到所选测量”。同一组标定只能应用到探测器参数和电机位置匹配的测量。
 
-模板中的 `example_*.txt` 是占位路径，不能直接用于规约。扫描相对路径以样品信息 YAML 所在目录为基准；整数扫描号会按 `<编号>.txt` 解析。三份配置的 `instrument_id` 必须一致。
+| 标定对象 | 方法与输入 |
+| --- | --- |
+| 束心 | 选择标样衍射环，或选择完整、未饱和且背景可忽略的直射束。直射束 ROI 留空时使用全探测器的有效像素 |
+| 样探距 | 环法需要已应用的束心、标样扫描、波长、参考晶面间距和环级次。已有核准的 offset 时也可选“offset + dtz”，输入 offset（mm），程序从样品散射头读取 dtz |
 
-当前 `batch.yaml` 开启绝对标定，因此每条测量必须提供 `air_direct` 和 `air_direct_attenuator_transmission`。未使用衰减片时明确填 `1.0`；使用衰减片时填实测透过率。绝对标定还要求透射率校正与厚度归一化开启。具体公式及不确定度范围见[开发者指南](docs/developer-guide.md#45-直射束-i0-绝对标定)。
+工作台的环法预处理默认使用 `monitor`。更换探测器参数、固定 MASK、效率校正设置或标定文件后，请重新核对几何状态。更换束心或波长后，需重新进行环法测距。
 
-`reduce` 默认处理样品信息中的全部 `measurements`。可用 `--output-dir DIR` 改变输出目录，`--overwrite` 覆盖同名结果；全局 `-v` 和 `--log-file FILE` 放在 `reduce` 之前。完整参数见 `sans-reduce --help` 和 `sans-reduce reduce --help`。
+### 4. 预检、执行和查看结果
 
-## 兼容入口：诊断命令
+在“规约设置”选择归一化、校正开关和 q 分箱。新建任务默认按 `monitor` 归一化，使用 128 个对数分箱，q 上下限自动确定。可选校正默认关闭。相对立体角修正始终执行。暗计数和独立 blocked-beam 扣除尚不支持。
 
-以下子命令也使用同一套三级 YAML，通过从零开始的 `--measurement-index` 选择一条测量：
+选择输出目录并点击“预检所选”。预检通过后，点击“规约所选”或“规约全部”。在“结果”页可多选曲线比较，查看每条测量的摘要，或另存当前曲线。
 
-- `calculate-transmission`：计算样品或空 Cell 的透射率；用 `--target sample` 或 `--target empty-cell` 选择。
-- `calibrate-beam-center`：从单个强衍射环标定束流中心。
-- `calibrate-detector-distance`：在已知束心下标定样探距电机偏移。
-
-报告可用 `--output` 写入文件；省略时输出到终端。标定命令只生成供审核的报告，不自动改写仪器配置。各命令的选项见对应 `--help`，算法和报告契约见[开发者指南](docs/developer-guide.md)。
-
-## 输出
-
-结果按样品名、光阑直径、波长和样品散射数据头中的第一个探测器电机位置命名，例如：
+默认输出目录为 `output`。例如，样品名为 GlassyCarbon、光阑为 8 mm、波长为 6 Å、电机位置为 500 mm 时，生成以下文件。
 
 ```text
-output/GlassyCarbon_8mm_6A_0.5m.dat
-output/snapshots/GlassyCarbon_8mm_6A_0.5m.h5
+output/
+├── GlassyCarbon_8mm_6A_0.5m.dat
+└── snapshots/
+    └── GlassyCarbon_8mm_6A_0.5m.h5
 ```
 
-`.dat` 文件使用三行表头和 `Q`、`I(Q)`、`Sigma I(Q)` 三列；强度单位取决于配置。启用直射束绝对标定时为 `1/cm`；关闭时保留相应归一化及厚度单位。`.h5` 保存输入、各处理阶段、mask、配置和来源记录，供复核，不是绘图时的首选文件。
+文件名末尾的 `0.5m` 表示电机位置，实际样探距见结果摘要。导入绘图软件时把前三行作为表头，按制表符读取 `Q`、`I(Q)` 和 `Sigma I(Q)`。第三行给出单位，启用绝对标定时强度为 `1/cm`。请保留同名快照，方便复核输入和处理结果。
 
-科学计算顺序、误差传播、数据契约和 HDF5 字段见[开发者指南](docs/developer-guide.md)。
+## 下次实验如何复用
 
-## 许可证
+| 工作台操作 | 保留的内容 | 再次使用时 |
+| --- | --- | --- |
+| 保存 / 读取规约配置 | 已应用的探测器参数、效率矩阵路径及规约选项 | 另行准备测量行和固定 MASK |
+| 导出 / 导入测量 | 样品属性、实验条件、衰减片参数和扫描路径 | 导入后追加到列表，检查文件路径并重新应用本次标定 |
+| 导出 / 加载独立 MASK | 固定排除区域及探测器形状 | 核对探测器尺寸和方向 |
+| 导出标定报告 | 本次标定结果与来源 | 用于审核，导出不会更新仪器配置 |
 
-[MIT](LICENSE)
+这些文件各自保存一部分信息。迁移实验时还应保留原始扫描、标定扫描和使用的效率矩阵。详细选项、MASK 示例和实际数据自测步骤见[工作台使用说明](docs/task-workflow.md)。
+
+## 命令行批量规约
+
+以下命令适用于已安装源码包的环境。Windows 工作台 ZIP 只提供图形程序。激活环境后，运行 `sans-reduce` 可进入交互菜单，运行 `sans-reduce --help` 可查看全部命令。
+
+### 已有三份 YAML
+
+- [仪器配置](config/carr-sans-30m.yaml)提供探测器几何、位置标定、固定 MASK 和效率矩阵路径。请核实标定适用，样品扫描的电机位置必须有精确匹配的束心。
+- [批次配置](config/batch.yaml)决定本批次的处理选项。**随附模板已开启空 Cell 扣除、束挡阴影检测、透射率校正、厚度归一化和 I0 绝对标定**。按实验条件调整后再运行。
+- 复制[样品信息模板](config/sample_info_example.yaml)为 `config/my_measurements.yaml`，用实际条件和文件替换示例。所有 `example_*.txt` 都是占位路径。扫描相对路径以样品信息 YAML 所在目录为准，整数扫描号按 `<编号>.txt` 解析。三份文件的 `instrument_id` 必须一致。
+
+```powershell
+.\.venv\Scripts\sans-reduce.exe reduce `
+  --instrument-config config/carr-sans-30m.yaml `
+  --batch-config config/batch.yaml `
+  --sample-info config/my_measurements.yaml `
+  --output-dir output
+```
+
+`reduce` 处理样品信息中的全部测量。需要单独检查透射率、束心或样探距时，分别查看 `calculate-transmission`、`calibrate-beam-center`、`calibrate-detector-distance` 的 `--help`。用 `--measurement-index` 选择测量，第一条索引为 `0`。
+
+### 已有工作台规约配置
+
+用 `sans-reduce reduce-files --help` 查看按文件选择的单条测量入口。传入 `--settings`、所需扫描、样品条件和本次几何标定参数。需要固定 MASK 时单独传入 `--mask`。先加 `--preflight-only` 检查，确认后去掉该参数执行。
+
+此入口的环法预处理默认是 `none`，要与工作台默认值一致，请指定 `--calibration-normalization monitor`。直射束法需用 `--roi` 明确提供四个边界，使用已核准的偏移量时同时提供 `--distance-offset` 和 `--offset-source`。
+
+## 常见问题
+
+| 现象 | 处理方法 |
+| --- | --- |
+| 标定失效或找不到匹配位置 | 核对扫描头中的 `motor positions` 第一项、探测器参数和参与标定的文件，为当前位置重新标定 |
+| 缺少 monitor 或计数时间 | 检查当前归一化模式所需的扫描头字段，确认计数或时间为正 |
+| q 范围越界 | 将上下限设为自动，核对几何与 MASK 后再填写手动范围 |
+| 输出重名 | 同一批次内区分样品名或拆分批次。已有结果优先换目录，确认要替换时再勾选“允许覆盖结果”或使用 `--overwrite` |
+| 任务中断 | 已完成的结果会保留。通过“视图 → 日志”检查原因，核对输出目录后重跑未完成的测量 |
+
+[开发者指南](docs/developer-guide.md) · [MIT 许可证](LICENSE)

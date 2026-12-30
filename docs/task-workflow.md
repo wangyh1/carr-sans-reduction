@@ -4,7 +4,7 @@
 
 ## 启动与谱仪配置
 
-Windows 安装 GUI 依赖后，可双击项目根目录的 [sans-reduction.bat](../sans-reduction.bat) 启动工作台。
+使用 Windows 发行版时，完整解压后双击 `sans-reduction.exe`。使用源码时，安装 GUI 依赖后可双击项目根目录的 `sans-reduction.bat`。
 
 在项目环境中执行：
 

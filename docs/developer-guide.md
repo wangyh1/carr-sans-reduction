@@ -1,740 +1,325 @@
-# carr-sans-reduction 开发者指南
+# CARR SANS 开发者指南
 
-本文说明当前简化规约流程的科学假设、数据契约、模块边界和双输出格式。代码、测试与文档应遵守相同契约；存在冲突时须核实科学预期。
+本指南描述 0.4.0 的实现边界、科学模型和持久化契约。安装及操作入口见 [README](../README.md)，逐页操作和实验检查见[工作台使用说明](task-workflow.md)。
 
-## 1. 设计边界
+## 1. 从入口追踪一次规约
 
-主流程及可选步骤的顺序见第 4 节。样品与空 Cell 独立处理后相减，
-直射束 I0 绝对标定在径向平均之前应用。
-
-以下功能仍不参与计算：
-
-- 暗计数扣除；
-- 独立 blocked-beam 测量的数值扣除；
-- q 分辨率及 `Sigma Q`。
-
-配置中启用未实现步骤，或向 pipeline 传入 blocked beam 测量，都会抛出
-`NotImplementedError`。立体角修正始终执行，没有 YAML flag 或 CLI
-停用选项。批量 CLI 会从样品信息中的直射束文件自动计算透射率，并将标量
-写入本次解析后的 `ReductionConfig`；独立透射率命令仍用于诊断报告。
-绝对标定开启时，CLI 使用每条样品测量的 `air_direct` 和衰减片透过率计算
-I0，再按对应样探距求乘法因子。I0 ROI 与透射率 ROI 分别配置。
-
-## 2. 模块结构
+源码根目录为 `src/sans_reduction/`。两条规约路径都提交 `BatchRequest`，由 `BatchRunner` 解析为 `WorkflowContext` 并调用同一个规约入口。
 
 ```text
-src/sans_reduction/
-├── cli.py
-├── interactive.py
-├── logging_config.py
-├── calibration/
-│   ├── beam_center.py
-│   ├── detector_distance.py
-│   ├── preprocessing.py
-│   └── transmission.py
-├── models/
-│   ├── scan.py
-│   ├── iq_curve.py
-│   └── workflow.py
-├── io/
-│   ├── ascii_reader.py
-│   ├── ascii_writer.py
-│   ├── calibration_writer.py
-│   ├── iq_writer.py
-│   ├── output_naming.py
-│   ├── scan_group.py
-│   ├── sensitivity.py
-│   ├── workflow_config_reader.py
-│   ├── workflow_loader.py
-│   └── snapshot_writer.py
-└── reduction/
-    ├── config.py
-    ├── beamstop_mask.py
-    ├── mask.py
-    ├── normalization.py
-    ├── sensitivity_correction.py
-    ├── solid_angle_correction.py
-    ├── q_mapping.py
-    ├── q_range.py
-    ├── radial_average.py
-    ├── reference_subtraction.py
-    ├── absolute_calibration.py
-    ├── result.py
-    ├── thickness_correction.py
-    ├── transmission_correction.py
-    └── pipeline.py
+gui.task_window / app.file_command → freeze_task → BatchRequest(snapshot=...)
+cli.reduce_command → BatchRequest(instrument_config=..., batch_config=..., sample_info=...)
+
+BatchRunner.run()
+  1. workflow_contexts() 或 load_workflow_context()
+  2. prepare_workflow_measurement() → 解析几何、透射率和 I0 → 输出预检
+  3. reduce_scan() → ReductionResult → write_reduction_snapshot() → write_iq_curve()
 ```
 
-图形界面与 `reduce-files` 使用内存任务、显式文件选择和本次几何标定，
-通过共享 `app.BatchRunner` 调用上述计算模块。`models.task` 定义任务和标定
-记录，`io.task_config` 处理独立 MASK 与规约设置，`app.tasks` 处理校验、
-标定绑定和冻结；`gui.task_window` 仅组织交互与后台工作线程。详见第 13 节。
+| 层 | 负责的状态与接口 | 修改时的边界 |
+| --- | --- | --- |
+| `models` | `Scan`、`IqCurve`、`workflow` 配置模型、`task` 草稿及标定记录 | 校验类型、形状、范围和开关依赖，保持与 Qt 无关 |
+| `io` | ASCII、YAML、效率矩阵、扫描组、曲线、报告和 HDF5 | 解析文件、解析相对路径、序列化和原子写入 |
+| `calibration` | 直射束质心、衍射环拟合、透射率和 ROI | 返回带诊断信息的结果，标定函数不改写配置 |
+| `reduction` | `ReductionConfig`、各数值步骤、`pipeline.reduce_scan` | 只接收解析后的值和矩阵，返回完整结果 |
+| `app` | 任务冻结、依赖核验、扫描合并预览、批次调度、目标检查、进度和来源 | 统一执行策略，向调用方报告已完成项和错误 |
+| `cli`、`interactive`、`gui` | 参数、交互、显示及事件转换 | 复用应用层。Qt 依赖和控件状态留在 GUI 内 |
 
-兼容命令 `reduce` 仍显式接收仪器 YAML、批次 YAML 和 sample-info YAML，
-三者 ID 必须为 `carr-sans-30m`。兼容诊断子命令复用同一套三级 YAML，按测量
-索引读取所需扫描。工作台从旧版仪器 YAML 读取探测器参数和固定 mask，
-通过独立的规约配置和测量文件恢复处理选项及测量行。跨文件的执行输入要求在预检时核对。
+`gui.task_window.MainWindow` 用 `TaskStore` 管理草稿与修订号。耗时读取、标定和规约交给后台 `Job`，通过信号返回进度及结果。效率矩阵预览使用线程池，并检查请求身份，防止过期结果覆盖新选择。卡片、标题、页边距和控件样式集中在 `gui/widgets/panels.py`。二维显示由 `DetectorView` 和 `DetectorSplitter` 处理，色标切换只影响显示。
 
-IO 模块负责文件格式，reduction 模块负责科学计算，models 只保存基础数据。pipeline 是编排入口，不承担命令行解析或路径命名。
+### 任务与三份 YAML 的差别
 
-## 3. 核心数据契约
+- **文件选择任务**　`TaskDraft` 保存一个 `InstrumentProfile`、一套 `BatchConfig`、测量行和可选的独立 MASK。`MeasurementDraft` 有稳定 ID，每行独立保存实验条件、扫描引用及束心和距离记录。草稿允许缺项，执行时只冻结指定 ID 对应的行。
+- **配置批次**　`load_workflow_context()` 读取仪器、批次、样品信息。各测量共享样品信息中的实验条件。按样品扫描的电机位置精确查找 `position_calibrations`，以仪器偏移量确定距离。找不到位置时不得套用最近的标定。
+- **适配**　`app.tasks.workflow_contexts()` 为冻结任务的每行构造独立上下文，用已应用的束心和 `L − dtz` 恢复该行几何。导入仪器文件的 `import_legacy_instrument()` 只把固定参数、效率矩阵路径和固定 MASK 带入任务。历史位置标定不会自动变成任务记录。
+- **预检**　`BatchRunner.preflight()` 读取和校验输入，准备几何、透射率、绝对标定及输出路径，不写结果。正式运行重新准备。三份 YAML 批量入口检查全部已声明的扫描路径，任务入口按启用的科学角色选择参考文件。束挡识别和 q 覆盖等依赖处理后图像的检查仍在 `reduce_scan()` 内执行。
 
-### 3.1 `Scan`
+## 2. 输入、单位和可追溯性
 
-[`Scan`](../src/sans_reduction/models/scan.py) 表示一次已解析测量，保存：
+### 2.1 坐标系与扫描
 
-- `scan_id`、原始路径、北京时间结束时间；
-- 两个整数电机位置；
-- 整数计数时间和 monitor counts；
-- 其余头部参数；
-- 二维探测器矩阵；
-- 解析或处理信息。
+`detector_data[y, x]` 的形状为 `(height, width)`，束心为 `(cx, cy)`，像素尺寸依次为 X、Y。像素索引从零开始，矩形和质心 ROI 均含两端。长度、厚度和电机位置用 mm，计数时间用 s，波长及晶面间距用 Å，q 用 Å⁻¹。扫描头的第一项电机位置是 `dtz`，CARR 任务的 `dtz_index` 固定为 0。
 
-ASCII Reader 将接近整数的仪器浮点文本按既定容差提升为整数，原始文件仍是仪器记录的真值来源。
+`io.ascii_reader.read_ascii_scan()` 按 UTF-8 读取 `key=value` 头、全 `#` 分隔行及逗号分隔矩阵。日期与时间按北京时间解释。两项电机读数和计数时间分别按 0.01 mm、10⁻⁶ s 的近整数容差校验，monitor 读作整数。用于计数统计的矩阵必须非空、二维、有限且非负。
 
-#### 分段原始扫描的合并与导出
+`io.scan_group.combine_scans()` 先校验组内各段形状与完整电机位置一致，再按角色合并。独立扫描的原始像素计数、monitor 和计数时间分别求和。某段缺少可选计数时间或 monitor 时，对应合计为缺失，由归一化模式决定是否拒绝。合并保留最晚的已知结束时间和各段一致的普通头字段。禁止先归一化再平均。
 
-[`preview_scan_merge`](../src/sans_reduction/app/scan_merge.py) 至少需要两个不同的文件。合并预览使用 `read_ascii_scan(strict=True)` 检查重复头字段、矩阵缺项与行宽。每段必须有两项标称电机位置、非负整数秒数和非负整数监视器计数，矩阵非空且像素计数有限、非负。可识别的样品名、波长、光阑及束挡状态按各自首个已知值核对，缺项由界面提示人工核对。扫描标题仅用于识别文件。
+独立合并入口 `app.scan_merge.preview_scan_merge()` 还要求至少两个不同的文件，以严格模式检查重复头字段、缺项和行宽，要求完整的电机位置、计数时间及 monitor。已知的样品名、波长、光阑和束挡状态要一致，缺失条件列入预览提示。`io.ascii_writer.write_merged_scan()` 从预览的只读 `ScanSnapshot` 写出合计值。导出的 ASCII 不嵌入原始路径、哈希或内部处理记录。后续若只读取合并文件，快照追溯到这份文件。
 
-独立导出和规约入口共用 [`combine_scans`](../src/sans_reduction/io/scan_group.py)。矩阵形状和两项标称电机位置一致时，逐像素求和 `C[y, x] = Σᵢ Cᵢ[y, x]`，同时令 `M = Σᵢ Mᵢ`、`t = Σᵢ tᵢ`（s）。在各段独立的泊松计数假设下，合并后的像素方差估计为 `C[y, x]`。后续规约按配置对合计值归一化，monitor 共享尺度不确定度由总监视器计数计算。
+### 2.2 配置序列化
 
-[`write_merged_scan`](../src/sans_reduction/io/ascii_writer.py) 从预览的只读 `ScanSnapshot` 写出 UTF-8 文本。表头使用最晚已知的北京时间 `date` 和 `time`（均缺失时省略）、共有且键值一致的普通参数、标称 `motor positions`、合计 `count time` 与 `monitor counts`。分隔线后按原行列顺序写逗号分隔的计数。扫描路径、哈希和 `processing_info` 均不写入合并文件。后续规约快照按实际选入的文件记录输入。
+| 文档 | 版本字段 | 载荷与解析器 |
+| --- | --- | --- |
+| 仪器 YAML | `schema_version: 1` | `detector`、内嵌 MASK、可选 `sensitivity_file` 和位置标定。由 `io.workflow_config_reader` 读取 |
+| 批次 YAML | `schema_version: 2` | 归一化、q、开关、`transmission` 和 `absolute_calibration`。自动 q 边界写作 `auto` |
+| 样品信息 YAML | `schema_version: 1` | `experimental_conditions` 与非空 `measurements`，由 `io.workflow_config_reader` 读取 |
+| `carr-sans-reduction-settings` | `schema_version: 1` | `instrument` 为基础参数及来源，`options` 按 `BatchConfig` 字段保存。无测量列表、MASK 或几何记录 |
+| `carr-sans-measurements` | `schema_version: 1` | 每行保存样品属性、实验条件、衰减片信息和五类引用。读取时创建新 ID，不恢复标定 |
+| `carr-sans-mask` | `version: 1` | `detector_shape` 和 `regions`，区别于仪器文件中内嵌的区域列表 |
 
-### 3.2 `ReductionInputs`
+后三种文档由 `io.task_config` 读写。解析时拒绝重复键、未知字段、无效版本、类型和范围。仪器标识为 `carr-sans-30m`，跨配置必须一致。扫描的相对路径以声明它的样品信息或测量 YAML 所在目录为基准，整数引用映射到 `<编号>.txt`。效率矩阵相对声明它的仪器或规约配置 YAML 解析。任务内部文件引用为绝对路径。
 
-[`ReductionInputs`](../src/sans_reduction/reduction/result.py) 明确区分科学角色：
+`app.batch._required_roles()` 总是选取 `sample_scattering`。空 Cell 扣除加入 `empty_cell_scattering`。透射率校正加入 `air_direct` 和 `sample_direct`，同时扣空 Cell 时再加入 `empty_cell_direct`。I0 绝对标定要求透射率校正、厚度归一化和显式的空气直射束衰减片透过率。暗计数和独立 blocked-beam 数值扣除未实现，必须拒绝启用。
 
-```python
-ReductionInputs(
-    sample_scattering=sample_scan,
-    empty_cell_scattering=None,
-    blocked_beam=None,
-    valid_pixel_mask=None,
-    sensitivity_map=None,
-)
-```
+### 2.3 标定记录与冻结
 
-`empty_cell_scattering` 就是背景，不再定义额外 background 字段。启用
-`subtract_empty_cell` 时必须提供该输入；未启用时提供输入也会失败，避免
-静默忽略。YAML mask 先解析为 `MaskDefinition`，再编译成
-`valid_pixel_mask`；该可选二维布尔矩阵以 `True` 表示有效像素，省略时
-pipeline 构造全 `True` 矩阵。`apply_sensitivity` 与 `sensitivity_map` 必须同时启用和提供，或同时关闭和省略。
+`run_calibration()` 返回候选 `CalibrationRecord`。`apply_calibration()` 检查选中的行并返回更新后的任务。计算完成、导出报告和应用记录是三个独立动作。`check_record()` 按方法核验依赖。
 
-### 3.3 `ReductionResult`
+所有方法均核对探测器参数和 dtz。下表列出各方法的额外依赖。
 
-pipeline 返回一个不可变的 [`ReductionResult`](../src/sans_reduction/reduction/result.py)，而不是只返回 `IqCurve`。其中保存：
-
-- 三类输入的只读 `ScanSnapshot`；
-- 完整 `ReductionConfig`；
-- `raw_counts` 和泊松 `raw_variance`；
-- 可选的样品和空 Cell `SensitivityCorrectionResult`，保存归一化前的校正强度、独立方差和共享的 `SensitivityMap`；
-- 样品及可选空 Cell 的 `NormalizationResult`；
-- 必有样品及可选空 Cell `SolidAngleCorrectionResult`，包含每像素立体角、
-  束轴参考立体角、无量纲相对修正因子和修正后的二维强度/方差；
-- 可选样品及空 Cell `TransmissionCorrectionResult`；
-- 可选 `ThicknessCorrectionResult`，厚度和输出单位均使用 mm；
-- 可选 `AbsoluteCalibrationResult`，保存直射束 I0 标定后的二维数据与来源；
-- 最终 `reduced_intensity` 和 `reduced_variance`；
-- 配置 `configured_valid_pixel_mask`、可选 `BeamstopMaskResult` 和最终只读
-  `valid_pixel_mask`；
-- `q_map`、`ResolvedQRange` 和 `q_bin_edges`；
-- 最终 `IqCurve`；
-- 标题和唯一一次生成的带时区完成时间；
-- 完整 provenance。
-
-输入 scan、字典或工作数组在规约后被修改，不会反向改变结果对象。
-
-## 4. 简化 pipeline
-
-[`reduce_scan()`](../src/sans_reduction/reduction/pipeline.py) 的公共接口为：
-
-```python
-result = reduce_scan(
-    ReductionInputs(sample_scattering=scan),
-    config,
-    metadata={"operator": "..."},
-)
-```
-
-执行顺序：
-
-1. 校验 `ReductionInputs`、`Scan`、`ReductionConfig` 和 metadata；
-2. 校验空 Cell 开关与输入的对应关系，并拒绝尚未实现的参考输入和校正开关；
-3. 将有限、非负探测器数据复制为 `float64 raw_counts`；
-4. 令 `raw_variance = raw_counts`，采用独立泊松像素方差；
-5. 样品与空 Cell 分别调用 `normalize_scan_counts()`，先做可选的探测器效率校正，再按 monitor、时间或 none 模式归一化；
-6. 分别调用 `apply_solid_angle_correction()`，强制对样品和空 Cell
-   应用束轴参考的相对立体角修正；
-7. 启用透射率矫正时，分别调用 `apply_transmission_correction()`；
-8. 启用空 Cell 扣除时，强度相减、独立像素方差相加；
-9. 启用厚度归一化时，用 `sample_thickness_mm` 除强度，用其平方除方差；
-10. 启用 `auto_mask_beamstop` 时，在扣除后的二维强度上自适应检测束芯暗
-   连通域，并与固定 mask 和效率矩阵有效区域合并；
-11. 调用 `calculate_q_map()`；
-12. 使用最终 mask 调用 `resolve_q_range()` 和 `create_q_bin_edges()`；
-13. 启用绝对标定时应用本测量直射束 I0 因子；
-14. 使用同一最终 mask 调用 `radial_average()`，传播样品、空 Cell 的
-    monitor 尺度项及可选 I0 绝对尺度项；
-15. 生成一次北京时间完成时间并构建 `ReductionResult`。
-
-### 4.1 探测器效率校正与归一化
-
-#### 效率校正
-
-仪器 YAML 的 `detector.sensitivity_file` 和任务设置的 `instrument.sensitivity_file` 均相对于各自的 YAML 所在目录解析。批次开关 `apply_sensitivity` 默认关闭。开启时 [`read_sensitivity_map()`](../src/sans_reduction/io/sensitivity.py) 读取无表头、空白分隔的 ASCII `.mask`。文件行列与探测器的 `[y, x]` 对应，不按束心平移、翻转或转置。矩阵形状必须为 `(height, width)`，系数必须为有限正数，唯一的排除标记为 `nan`。与固定 mask 合并后须保留有效像素。
-
-[`C_rowcol.mask`](../config/C_rowcol.mask) 对应 `He3_1932mm_calibration.zip` 中的 `C_rowcol.csv`，为 ³He 探测器 1932 mm 水标定的无量纲行列模型乘法系数。该系数已取归一化相对效率的倒数，直接使用，不重新归一化，也不附加标定水样的径向项。128 × 128 阵列中有 15,120 个有效系数，排除零基行 0、127 及列 120–127。标定距离描述矩阵来源，规约几何仍由本次标定和扫描头确定。
-
-先合并同一角色的兼容重复扫描。对原始像素计数 `N` 和固定乘法系数 `C`，独立泊松方差为 `N`。[`apply_sensitivity_correction()`](../src/sans_reduction/reduction/sensitivity_correction.py) 在每幅图归一化前计算
-
-```text
-I_eff = C N
-V_eff = C² N
-I_norm = scale I_eff
-V_norm = scale² V_eff
-```
-
-校正不改变单位。未标定像素通过布尔 mask 排除，在二维中间数组中保留该步骤的输入值。样品与空 Cell 散射、空气及样品和空 Cell 直射束、直射束质心、环法标样和背景均使用同一矩阵。没有像素计数参与的 `offset + dtz` 不应用效率校正。monitor 和透射率共享尺度项随各自的已校正信号传播。行列模型没有配套的系数协方差，`Sigma I(Q)` 不含该标定的不确定度。压缩包中的 `rel_sigma_count.csv` 只适用于逐像元模型。
-
-#### 归一化
-
-- monitor：`scale = 1_000_000 / monitor_counts`；
-- time：`scale = 3_600 / count_time_seconds`；
-- none：`scale = 1`。
-
-强度乘 `scale`，独立像素方差乘 `scale²`。monitor 分母的共享泊松不确定度单独记录为 `1/sqrt(monitor_counts)`，径向平均时作为相关尺度项合并，避免把同一分母误当作独立像素噪声。
-
-### 4.2 立体角修正
-
-[`apply_solid_angle_correction()`](../src/sans_reduction/reduction/solid_angle_correction.py)
-将探测器视为垂直入射束的平面矩形像素。对面积
-`A = pixel_size_x_mm * pixel_size_y_mm`、样探距 `L` 和像素中心径向偏移
-`r`：
-
-```text
-Omega = A * L / (L² + r²)^(3/2)
-Omega_reference = A / L²
-C_relative = Omega_reference / Omega = (1 + r²/L²)^(3/2)
-I_relative = I_normalized * C_relative
-V_relative = V_normalized * C_relative²
-```
-
-`Omega` 和 `Omega_reference` 单位为 sr，二者之比无量纲，因此修正前后
-强度单位保持不变。该步骤始终执行，不读取配置开关，也没有 CLI
-停用入口。样品与空 Cell 使用同一几何矩阵；若两次扫描记录的探测器电机
-位置不同，pipeline 拒绝逐像素扣除。输出单位依次为 `counts`、
-`counts_per_hour` 或 `counts_per_million_monitor`。
-
-这是像素中心微分面积近似，适用于当前平面探测器模型。结果表示归一到束轴
-参考像素立体角的相对强度，不是每球面度强度。此步骤本身不产生绝对截面；
-后续直射束标定才将输出单位设为 `1/cm`。
-
-### 4.3 透射率矫正
-
-[`apply_transmission_correction()`](../src/sans_reduction/reduction/transmission_correction.py)
-作用于已经完成相对立体角修正的二维数据。平板样品的散射出射程比入射程长
-`sec(2θ)` 倍，取入射与出射路径的平均，逐像元指数为
-
-```text
-sec(2θ) = sqrt(L² + x² + y²) / L
-a(x,y)  = [1 + sec(2θ)] / 2
-I_corrected = I_relative / T^{a(x,y)}
-V_corrected = V_relative / T^{2a(x,y)}
-```
-
-`a` 在束轴上等于 1，在最远像元处随样探距变化：0.5 m 约 1.026、4 m 约
-1.002、12 m 约 1.000。指数图由
-[`calculate_exit_path_exponent_map()`](../src/sans_reduction/reduction/transmission_correction.py)
-从同一平板几何生成，样品与空 Cell 共用（两者电机位置必须相同）。
-`TransmissionCorrectionResult` 保存只读 `exponent_map`、轴上因子
-`correction_factor = 1/T`，以及逐像元因子的
-`correction_factor_min`/`correction_factor_max`。
-
-启用 `apply_transmission` 时必须提供正且有限的 `sample_transmission` 及其
-相对标准不确定度 `sample_transmission_relative_uncertainty`；同时启用
-`subtract_empty_cell` 时，还必须提供 `empty_cell_transmission` 与
-`empty_cell_transmission_relative_uncertainty`。样品和空 Cell 分别使用
-各自的标量，矫正后才相减。
-
-透射率不确定度是独立于其他修正的那一部分（见 4.5 的共享直射束判定），
-它不进入逐像元方差，因为逐像元缩放是确定性的；该值在径向平均时作为相关
-尺度项传播：无空 Cell 扣除时与样品 monitor 项按平方和合并，有空 Cell
-扣除时样品和空 Cell 各占一个独立分量。
-
-### 4.4 厚度归一化
-
-[`apply_thickness_correction()`](../src/sans_reduction/reduction/thickness_correction.py)
-在可选空 Cell 扣除之后执行。厚度使用毫米：
-
-```text
-I_per_mm = I / sample_thickness_mm
-V_per_mm = V / sample_thickness_mm²
-```
-
-输出单位在输入强度单位后追加 `_per_mm`。
-
-### 4.5 直射束 I0 绝对标定
-
-规约选项中的 `absolute_calibration.enabled` 控制绝对标定。启用时必须同时
-启用透射率校正与厚度归一化；每条样品测量必须提供 `air_direct` 与
-`air_direct_attenuator_transmission`。未用衰减片时明确填写 `1.0`；使用衰减片
-时填写实测透过率 `0 < T_att <= 1`。可选填写
-`air_direct_attenuator_relative_standard_uncertainty`，默认 `0.0`。旧的
-`absolute_scale`、参考曲线拟合和标样列表不再接受。
-
-I0 ROI 与透射率 ROI 使用同一束斑识别算法，但各自配置。批次模板
-[`config/batch.yaml`](../config/batch.yaml)
-为 I0 使用 2 次 ROI 扩张，透射率使用 0 次；前者纳入直射束尾部，后者用于
-稳定计算样品与空气直射束之比。每条样品关联自身的空气直射束；多个散射
-探测器位置可以复用该文件，各位置仍分别按自身样探距 L 计算参考像素立体角。
-
-相对立体角、透射率、空 Cell 和厚度步骤完成后，应用：
-
-```text
-I0_measured = sum_ROI(C_i × N_air,i) × normalization_scale
-I0 = I0_measured / T_att
-Omega0(L) = pixel_size_x × pixel_size_y / L²
-C(L) = 10 / [I0 × Omega0(L)]
-I_absolute = C(L) × I_before_absolute
-Var_pixel_absolute = C(L)² × Var_pixel_before_absolute
-```
-
-`10` 把按 mm 归一化的强度换算成按 cm 归一化；样品透射率已在前一步应用，
-这里不重复除以透射率。`ResolvedAbsoluteCalibration` 保存 I0、ROI、衰减片
-输入与因子，`AbsoluteCalibrationResult` 保存应用后的二维强度和方差。
-快照的 `absolute_calibration_json` 与 `absolute_calibration_roi_mask` 可供复核。
-
-关闭效率校正时取 `C_i = 1`。I0 的统计相对不确定度（`statistical_relative_uncertainty`）包括直射束 ROI
-相对计数方差 `Σ(C_i² N_air,i) / [Σ(C_i N_air,i)]²`、monitor 泊松项（monitor 归一化时）及配置的衰减片透过率不确定度。
-当样品与空 Cell 透射率以同一 `air_direct` 为分母时（批量 CLI 的固定做法），
-直射束的计数项与 monitor 项在 `(1/T) · (1/I0)` 中相消：把 `T = (S/M_s)/(D/M_d)`
-与 `I0 ∝ D/T_att` 代入后，`D` 与 `M_d` 同时从分子和分母消失。加入出射程
-角度项后指数为 `a`，该相消降为一阶近似，残余因子为 `(D/M_d)^{a-1}`；
-`a-1 = (sec2θ-1)/2` 在最远端 0.5 m 约 2.6%，乘以直射束约 0.9% 的相对
-不确定度后残余不超过 0.03%，仍可忽略。此时只有衰减片不确定度仍然有效，
-`relative_scale_uncertainty` 因此等于衰减片不确定度，
-`reference_is_shared_with_transmission` 记录该判定。
-`resolve_absolute_calibration()` 的 `transmission_reference_is_shared`
-参数控制这一行为，默认 `False`（保守，按完整统计不确定度传播）。
-
-`TransmissionResult.independent_relative_uncertainty()` 给出上述判定下透射率
-保留的相对标准不确定度。共享直射束时，monitor 模式下取 `sqrt(V_S/S² + 1/M_s)`（符号见第 9 节），其余模式只取计数项。独立参考返回完整统计不确定度。批量 CLI 按
-`absolute_calibration.enabled` 决定是否共享，并把结果写入
-`ReductionConfig`。
-
-样品厚度、像素几何与 ROI 选择的系统不确定度仍未纳入 `Sigma I(Q)`。
-
-SRM3600 仅用于离线核查，不参与标定因子的计算或主规约流程。
-
-### 4.6 q-map 与 q 范围
-
-q-map 使用波长、样品到探测器距离、像素尺寸和束流中心计算每个像素的散射矢量模。像素坐标遵循 NumPy 的 `detector_data[y, x]`。
-
-自动范围来自 mask 后有效、有限 q 值的实际覆盖；log binning 排除 `q=0`。
-手动 `q_min` 或 `q_max` 必须落在 mask 后的自动覆盖范围内，不会被静默
-裁剪。bin edges 可为线性或对数。
-
-### 4.7 径向平均
-
-当前支持有效像素 mask，但不使用加权平均。mask 只参与像素选择，不修改
-任何二维强度或方差数组。每个非空 bin 保存：
-
-- bin 内 q 的算术平均；
-- bin 内最终校正强度的算术平均；
-- 独立像素方差及共享尺度项得到的 `Sigma I(Q)`；
-- 参与像素数。
-
-共享尺度项按来源独立传播：`sample_scattering`、`empty_cell_scattering`
-（monitor 分母）、可选 `sample_transmission`、可选 `empty_cell_transmission`，
-以及绝对标定因子。每一项按"该来源的 bin 内平均信号 × 相对不确定度"计入
-方差，名称与相对不确定度写在 `radial_average.scale_uncertainty_components`
-中。
-
-空 bin 从最终 `IqCurve` 删除。尚无 q-resolution 模型，因此不生成 `Sigma Q`。
-
-### 4.8 Mask 定义
-
-独立 MASK 读取器或兼容仪器配置读取器把排除区域解析为不可变
-`MaskDefinition`；`compile_valid_pixel_mask()` 根据仪器探测器尺寸生成
-`True = 有效` 的二维矩阵。当前支持包含端点的 `rectangle` 和指定宽度的
-`edge`，所有启用区域取并集。解析器拒绝重复键、未知字段、重复区域名、
-越界坐标、无效边缘宽度和探测器尺寸不匹配。
-
-### 4.9 Beamstop 阴影自动 mask
-
-`auto_mask_beamstop: true` 启用无仪器尺寸参数的
-`detect_beamstop_mask()`。检测在空 Cell 扣除后、q-map 之前执行：
-
-1. 对 `reduced_intensity` 做仅供检测使用的 `3×3` 中值滤波；
-2. 从束流中心附近的自动 seed 开始逐像素扩大圆形窗口；
-3. 每个窗口从有效像素自身计算 Otsu 阈值；
-4. 对低强度像素开闭运算、填孔，并选择与 seed 相交的八连通域；
-5. 要求候选不接触窗口边界、外侧高强度像素比例至少为 75%、阴影和外环
-   差异至少为 `5σ`，且连续两次扩窗面积保持稳定；
-6. 窗口最大只扩展到束芯内接探测器半径的一半，防止大尺度散射起伏被当作
-   beamstop；
-7. 对结果向外膨胀一个像素作为边缘安全量。
-
-这些是固定算法契约，不是需要用户输入的仪器参数。检测失败会抛出
-`BeamstopDetectionError`。最终 mask 为：
-
-```text
-valid_pixel_mask
-  = configured_valid_pixel_mask AND sensitivity_valid_pixel_mask
-    AND NOT beamstop_shadow_mask
-```
-
-未启用效率校正时，效率有效域视为全 `True`。各 mask 在 `ReductionResult` 和 HDF5 中分别保存。原始、归一化及扣除后
-的二维强度和方差均不会因 mask 被改成零或 `NaN`。
-
-## 5. 用户 `.dat` 契约
-
-[`write_iq_curve()`](../src/sans_reduction/io/iq_writer.py) 接收完整 `ReductionResult`，只输出用户需要的信息：
-
-```text
-<generated_output_stem> I(Q), reduction completed at <ISO-8601 time>
-Q<TAB>I(Q)<TAB>Sigma I(Q)
-<q unit><TAB><I unit><TAB><I unit>
-<q><TAB><I><TAB><dI>
-```
-
-约束：
-
-- 后缀必须为 `.dat`；
-- UTF-8，固定三行普通表头；
-- 没有 `#`、键值对、JSON metadata 或 `# columns:`；
-- 不输出 `n_pixels` 或虚假的 `Sigma Q`；
-- 数值使用十位小数的科学计数法；
-- 默认禁止覆盖，写入过程使用同目录临时文件和原子替换。
-
-这种格式以 Origin 等绘图软件的直接导入为优先目标。
-
-## 6. 开发 HDF5 快照契约
-
-[`write_reduction_snapshot()`](../src/sans_reduction/io/snapshot_writer.py) 写出版本化 HDF5。默认 CLI 路径为：
-
-```text
-output/snapshots/<generated_output_stem>.h5
-```
-
-结构概览：
-
-```text
-/
-├── attrs
-│   ├── format
-│   ├── format_version
-│   ├── sample_scan_id
-│   ├── title
-│   └── reduction_completed_at
-├── inputs/
-│   ├── sample_scattering/
-│   │   ├── scan_metadata_json
-│   │   └── detector_data
-│   ├── empty_cell_scattering/
-│   ├── blocked_beam/
-│   └── source_documents/
-│       ├── raw_scan/{text + path/hash/size attrs}
-│       ├── configuration/{...}
-│       ├── mask/{...}
-│       └── groups/<role>/<index>/{...}
-├── configuration/
-│   ├── resolved_reduction_config_json
-│   └── resolved_mask_definition_json
-├── intermediate/
-│   ├── raw_counts
-│   ├── raw_variance
-│   ├── sensitivity_coefficients [optional]
-│   ├── sensitivity_valid_pixel_mask [optional]
-│   ├── sensitivity_correction_json [optional]
-│   ├── sensitivity_corrected_intensity [optional]
-│   ├── sensitivity_corrected_variance [optional]
-│   ├── empty_cell_sensitivity_corrected_* [optional]
-│   ├── normalized_intensity
-│   ├── normalized_variance
-│   ├── solid_angle_sr
-│   ├── relative_solid_angle_correction_factor
-│   ├── solid_angle_corrected_intensity
-│   ├── solid_angle_corrected_variance
-│   ├── solid_angle_correction_json
-│   ├── transmission_corrected_intensity [optional]
-│   ├── transmission_corrected_variance [optional]
-│   ├── transmission_correction_json [optional]
-│   ├── empty_cell_transmission_corrected_* [optional]
-│   ├── empty_cell_solid_angle_corrected_* [optional]
-│   ├── thickness_normalized_* [optional]
-│   ├── thickness_correction_json [optional]
-│   ├── absolute_calibrated_intensity [optional]
-│   ├── absolute_calibrated_variance [optional]
-│   ├── absolute_calibration_roi_mask [optional]
-│   ├── absolute_calibration_json [optional]
-│   ├── configured_valid_pixel_mask
-│   ├── beamstop_shadow_mask
-│   ├── beamstop_detection_json
-│   ├── valid_pixel_mask
-│   ├── q_map
-│   ├── q_bin_edges
-│   ├── normalization_json
-│   └── resolved_q_range_json
-├── result/
-│   ├── q
-│   ├── intensity
-│   ├── uncertainty
-│   ├── n_pixels
-│   └── curve_metadata_json
-└── provenance/
-    ├── reduction_provenance_json
-    ├── software_versions_json
-    └── command_line_json
-```
-
-数值数组使用 gzip、shuffle 和 Fletcher32。JSON dataset 使用严格 JSON，禁止 `NaN` 和 `Infinity`。原始文档按字节读取后以 UTF-8 保存，因此保留原换行形式；SHA-256 对原字节计算。
-
-Python 库调用可省略原始扫描、空 Cell、配置和 mask 的源文件路径，此时快照仍保存
-计算状态，但相应 `provided` 属性为 false。兼容批量 CLI 在 `groups` 下归档
-五类测量文件以及仪器、批次、样品信息三份 YAML。文件提供的效率矩阵在启用时归档到 `inputs/source_documents/groups/sensitivity/0000`，写入前核验原始字节 SHA-256。启用绝对标定后，I0 ROI
-与因子记录在中间结果中；内嵌 mask 的解析结果不含独立 `version` 字段。
-
-## 7. CLI 输出规则
-
-```powershell
-sans-reduce reduce `
-  --instrument-config config/carr-sans-30m.yaml `
-  --batch-config config/batch.yaml `
-  --sample-info config/my_measurements.yaml `
-  --output-dir output
-```
-
-样品信息模板中的 `example_*.txt` 是占位路径，使用前须替换为实际扫描。
-诊断子命令也接收相同三份 YAML，并使用 `--measurement-index` 选择测量。
-无参数且标准输入为交互终端时，CLI 进入操作菜单；冻结的 Windows 发行版
-以 `.exe` 所在目录解析菜单输入的相对路径，带参数调用仍使用原有解析规则。
-
-CLI 从样品名、样品光阑直径、波长和样品散射头中的探测器电机位置计算
-两个路径：
-
-```text
-output/<sample>_<aperture>mm_<wavelength>A_<position>m.dat
-output/snapshots/<same-stem>.h5
-```
-
-数值格式去除无意义末尾零且不使用科学计数法。重复 stem、路径分隔符、
-控制字符或 Windows 非法文件名字符都会失败。批次先解析全部配置、扫描、
-名称和目标；任一目标已存在且未指定 `--overwrite` 时不开始数值规约。
-
-规约成功后先写详细快照，再写体积小且结构简单的用户曲线。两个 Writer 都先完成临时文件，再原子替换最终路径。
-
-## 8. 参考信号扩展点
-
-当前主规约仅支持空 Cell 数值扣除；束挡阴影只生成 mask，不是背景信号。
-[`reference_subtraction.py`](../src/sans_reduction/reduction/reference_subtraction.py)
-提供已归一化校准图像的空 Cell 扣除，主 pipeline 则在立体角和可选透射率
-校正后扣除，两者输入阶段不同，不可直接互换。
-
-`blocked_beam` 目前只是预留输入和快照字段，传入扫描或启用对应开关会失败。
-以后若实现独立背景扣除，需明确其归一化、几何和方差传播顺序，并同步更新
-结果契约、HDF5 格式及测试。
-
-## 9. 透射率计算
-
-[`calculate_transmission()`](../src/sans_reduction/calibration/transmission.py)
-接收移开 beamstop 后的直射束 `Scan` 和样品或空 Cell 透射束 `Scan`。
-它不接收背景扫描，也不进行暗计数、空 Cell、挡束或局部环带背景扣除。
-
-计算顺序：
-
-1. 校验两幅有限、非负二维计数矩阵的形状一致；
-2. 启用效率校正时，分别对两幅图计算 `C N` 和 `C² N`，将矩阵有效域与固定 mask 取交集。使用归一化前的空气直射束强度识别 ROI；
-3. 将无效像素替换为有效像素中位数，只在 ROI 检测工作图中使用；
-4. 使用 `3×3` 中值滤波抑制孤立热像素，再做轻微高斯平滑；
-5. 取平滑图有效像素中位数为分割基线、`99.9` 百分位为稳健峰值，在两者之间按 `threshold_ratio` 计算阈值；
-6. 对阈值 mask 做方形核闭运算和孔洞填充；
-7. 只保留包含平滑图最大值的八连通区域，并按显式配置选择是否膨胀；
-8. 对直射束和透射束应用完全相同的 ROI；
-9. 分别按 monitor、time 或 none 模式归一化，ROI 形状与归一化尺度无关；
-10. 在 ROI 内分别积分原始计数、未经滤波的归一化强度与独立方差，取两幅图的归一化强度积分之比；
-11. 传播探测器泊松方差及 monitor 分母的泊松尺度误差。
-
-monitor 模式的等价标量公式为：
-
-```text
-T = (S / M_s) / (D / M_d)
-```
-
-其中 `S` 和 `D` 分别表示透射束与空气直射束在同一 ROI 内的 `Σ(C_i N_i)`，对应独立方差 `V_S` 和 `V_D` 为各自的 `Σ(C_i² N_i)`。原始计数积分始终记录 `ΣN_i`。独立泊松假设给出
-
-```text
-(sigma_T / T)^2 = V_S/S² + V_D/D² + 1/M_s + 1/M_d
-```
-
-`TransmissionResult` 保存只读二维 `roi_mask`、阈值参数、原始/归一化
-积分、透射率和统计标准不确定度。透射率计算不生成或保存束流中心。
-YAML 格式
-`carr-sans-transmission-calculation` 还保存完整 ROI 像素坐标、分割
-基线、稳健峰值及形态学参数。`calculate-transmission` 命令通过三级 YAML
-选择数据；`sample` 目标读取 `air_direct` 和
-`sample_direct`，`empty-cell` 目标读取 `air_direct` 和
-`empty_cell_direct`；归一化、ROI 参数和内嵌 mask 分别来自批次与仪器
-配置。生成报告不会自动改写配置。批量规约启用 `apply_transmission` 后会
-对同一测量自动执行这两种计算，并按第 4.3 节的规则在空 Cell 扣除前矫正
-二维数据。
-
-## 10. 束流中心标定
-
-[`calibrate_beam_center()`](../src/sans_reduction/calibration/beam_center.py)
-是独立于规约和样探距偏移量标定的流程。它只接收探测器数据、像素尺寸
-及可选拟合初值，不接收波长、山嵛酸银晶面间距、电机位置或样探距。它也
-可接收 `empty_cell_scattering`、`normalization_mode`、`sensitivity_map` 和
-`valid_pixel_mask`，CLI 负责从三级 YAML
-准备这些参数。
-
-算法使用单个强衍射环：
-
-1. 对标定扫描和可选空 Cell 分别执行可选的效率校正及所选归一化，再逐像素相减；
-2. 合并边界限制与 `valid_pixel_mask`，无效像素不进入后续统计；
-3. 在指定或自动物理半径范围内对有效像素径向积分，寻找最显著环峰；
-4. 将环分成默认 36 个方位扇区；
-5. 每个扇区从局部背景上方提取一个加权环中心点；
-6. 使用 `soft_l1` 稳健损失拟合物理坐标下的圆；
-7. 更新中心并重新寻峰，直至中心和半径收敛；
-8. 从扇区圆拟合残差计算中心统计标准误差和 RMSE。
-
-结果模型 `BeamCenterCalibrationResult` 保存中心、强环半径、FWHM、有效
-扇区覆盖率、峰信噪比和收敛状态。YAML 报告还在
-`processing` 中保存归一化比例、背景数据源及 mask 像素计数。
-
-三级 YAML 的读取和准备由 `load_workflow_context()`、
-`prepare_workflow_measurement()` 与 `resolve_measurement_geometry()` 完成；
-前两个函数也由常规批量规约直接复用。束芯标定只调用前两个函数，不要求
-当前位置已有束芯标定。
-
-`calibrate-beam-center` 命令从仪器配置读取像素尺寸和
-mask，从批次配置读取
-`normalization_mode` 和 `subtract_empty_cell`；启用扣除时，从所选测量的
-`empty_cell_scattering` 读取背景。未参与标定的直射束文件不会被读取。
-YAML Writer 使用临时文件和原子替换，默认保护已有报告。输出中不包含
-`detector_distance_mm` 或 `detector_distance_offset_mm`，从数据契约上避免
-束流中心标定意外改变机械标定参数。工作台还支持独立的直射束质心方法，见第 13 节。
-
-## 11. 样探距偏移标定
-
-[`calibrate_detector_distance_offset()`](../src/sans_reduction/calibration/detector_distance.py)
-是单扫描、固定束心的标定流程。底层 API 要求调用方提供当前
-探测器电机位置对应的束心和波长；三级 YAML CLI 从
-`Scan.motor_positions[0]` 读取电机位置，从仪器配置精确查找束心，并从
-样品信息读取波长。
-束心在此过程中不参与拟合，避免距离与中心参数相互补偿。不同探测器位置
-可能具有不同束心，因此底层 API 不混合不同位置的扫描。新任务允许将形状和
-完整电机位置一致的重复扫描先按原始计数合并，再调用该 API。
-
-对参考晶面间距 \(d\)、环级次 \(n\) 和波长 \(\lambda\)，计算：
-
-```text
-two_theta = 2 * asin(n * wavelength / (2 * d_spacing))
-sample_detector_distance_mm = ring_radius_mm / tan(two_theta)
-detector_distance_offset_mm
-  = sample_detector_distance_mm - detector_motor_position_mm
-```
-
-当前前向探测器几何要求 `0 < two_theta < 90 degree`，不满足时立即拒绝标定。
-
-每个输入扫描先执行与束流中心标定相同的可选效率校正、独立归一化、可选空 Cell 扣除和
-mask 过滤，再按固定束心构造物理半径图。随后对径向强度曲线去除残余慢变
-背景并定位最显著峰，再用“线性背景 + Gaussian 峰”的 `soft_l1` 稳健
-拟合求环半径、FWHM 和统计标准误差。此处的慢变背景拟合不能替代实验空
-Cell 扣除。波长、晶面间距、像素尺寸和电机位置的系统误差不包含在当前
-不确定度中。
-
-默认参考是山嵛酸银 `d = 58.38 Å` 的一阶环。`calibrate-detector-distance`
-命令直接使用仪器配置中与当前头文件电机位置匹配的束芯，以及样品信息
-中的波长；缺少匹配束芯时命令失败。
-输出 `DetectorDistanceOffsetCalibrationResult` 报告保存数据源、固定束心、
-参考参数、环拟合质量、样探距、偏移、不确定度和处理 provenance。Writer
-默认保护已有文件，兼容 CLI 不直接修改所选配置；该入口审核后可将
-`calibration.detector_distance_offset_mm` 显式写入实际仪器配置的
-`detector.detector_distance_offset_mm`。
-
-工作台的距离环法使用输入框中的晶面间距，报告记录实际输入值。输入值可手填，
-也可选择层状粉末的 `d₀₀₁` 预设：山嵛酸银（AgBh）58.38 Å 或硬脂酸银（AgSt）
-48.68 Å。对高阶环，仍使用该层间距并单独填写环级次。固定波长、环半径及环级次时，
-较大的参考间距对应较大的样探距。[Huang 等的 AgBh 粉末衍射测量](https://doi.org/10.1107/S0021889892009762)、
-[Nyam-Osor 等的 AgSt 小角散射标定研究](https://doi.org/10.1088/1742-6596/351/1/012024)。
-
-本次任务应用标定记录即可执行，不要求写回仪器配置。工作台的两种环法默认向
-`run_calibration()` 传入 `monitor` 归一化方式。offset + dtz 方法使用本次任务
-输入的已核准 offset，并与独立完成的束心标定配合使用。工作台将报告中的
-`offset_source` 记为“手动输入”。`reduce-files` 通过 `--offset-source` 提供来源。
-
-## 12. 测试
-
-```powershell
-python -m pytest -q
-```
-
-测试覆盖配置解析、各数值步骤、合成衍射环标定、Writer 和 CLI。
-数值测试自行生成扫描，不依赖仓库外的具体实验数据文件；
-`test/test_workflow_config.py` 另校验仓库跟踪的三份配置模板。
-
-## 13. 文件选择任务与持久化契约
-
-`InstrumentProfile` 保存固定探测器参数、可选效率矩阵路径、来源和仪器标识，不含历史束心、
-样探距或 mask。CARR 的 `dtz_index` 必须为整数 `0`，即头信息第一项，单位 mm。
-工作台启动和新建任务时通过 `import_legacy_instrument()` 加载应用目录下的
-`config/carr-sans-30m.yaml`。仪器 YAML 导入时以文件绝对路径记录 `source`，
-读取规约配置时沿用其中的来源。手动应用不同的参数时记录“手动输入”，
-重复应用相同数值时保留原来源和任务修订号。
-`MeasurementDraft` 保存稳定 ID、样品属性、实验条件、显式文件路径和可选标定
-记录；不完整草稿允许编辑，但不能冻结执行。路径在进入任务时解析为绝对路径。
-
-`CalibrationRecord` 绑定方法、数值、探测器参数、适用 dtz、MASK 定义摘要、
-标定文件原始字节 SHA-256 和报告。依赖计数的标定还绑定效率校正开关，启用时核对矩阵路径和文件哈希。距离环法额外绑定波长与具体束心记录 ID；
-offset 方法独立于 MASK、波长和束心。标定应用范围由用户选择，逐行检查探测器
-和 dtz，禁止最近位置匹配。新建和导入的测量行均需应用本次标定。
-
-`freeze_task()` 校验所选测量并生成不可变 `TaskSnapshot`。可选参考角色仅在相应
-校正开启时要求存在。`BatchRunner.preflight()` 复用公共读取、归一化参考准备及
-输出检查，不写结果；`run()` 使用同一准备流程和 `reduce_scan()`。界面、菜单和
-CLI 不维护独立公式。线程接收冻结任务，执行前及写出前检查来源哈希；归档时还
-检查实际读到的原始字节。任务修改不会改变已产生的 `ReductionResult`。
-
-新任务快照在既有 metadata JSON 中保存完整内存选项、测量属性、标定及来源
-摘要；`source_documents/groups` 保存实际参与计算的扫描、几何标定扫描和独立
-MASK 文件。透射率报告保存在 `transmission_measurements`，完整 mask 定义与
-最终布尔数组仍按原契约归档。未保存的界面参数与已保存参数同样可追溯。
-
-### 13.1 直射束 ROI 质心
-
-工作台将留空的直射束 ROI 按当前探测器形状 `(height, width)` 展开为
-`(0, width - 1, 0, height - 1)`。标定报告记录实际使用的闭区间边界。
-对 ROI 与有效像素 mask 的交集，令原始计数为 `N_i`，效率乘法系数为 `C_i`（关闭时取 1）。质心与统计误差为
-
-```text
-S = sum(C_i * N_i)
-cx = sum(C_i * N_i * x_i) / S
-cy = sum(C_i * N_i * y_i) / S
-Var(cx) ≈ sum(C_i² * N_i * (x_i - cx)^2) / S^2
-Var(cy) ≈ sum(C_i² * N_i * (y_i - cy)^2) / S^2
-```
-
-最后两式由独立泊松计数和一阶误差传播得到，报告为像素单位的标准误差。
-均匀归一化因子在质心比值中抵消。此方法不执行额外归一化或背景扣除。`total_counts` 保留原始计数和，启用效率校正时 `corrected_total_counts` 保存 `S`。ROI 必须位于探测器内，包含可定位的束斑且总计数为正。
-方法适用于完整、未饱和、背景可忽略的直射束；上述统计误差不描述背景、遮挡或
-截断造成的系统偏差，也不传播为规约 `Sigma I(Q)` 或虚构的 `Sigma Q`。
-
-### 13.2 独立文件和版本
-
-| 契约 | 当前版本及范围 |
+| 方法 | 额外依赖与来源 |
 | --- | --- |
-| 规约设置 | `format: carr-sans-reduction-settings`，`schema_version: 1`；`instrument` 为基础参数，`options` 为 `BatchConfig` 字段及嵌套绝对标定选项 |
-| 独立 MASK | `format: carr-sans-mask`，`version: 1`；`detector_shape` 与 `regions`，使用已有 MaskDefinition 语义 |
-| 内存任务快照来源 | `task_format_version: 1`，保存在结果 metadata 中 |
-| 直射束质心报告 | `format: carr-sans-direct-center`，关闭效率校正时为 1，启用时为 2 |
-| 透射率报告 | 关闭效率校正时为 1，启用时为 2 |
-| 衍射环束心和距离报告 | 关闭效率校正时为 2，启用时为 3 |
-| offset 距离报告 | `format: carr-sans-distance-from-offset`，`format_version: 1` |
+| `direct_center`、`ring_center` | MASK 定义摘要、标定输入哈希、效率开关，启用时核对矩阵路径和哈希 |
+| `ring_distance` | 上述依赖、样品波长、已应用的束心记录 ID |
+| `offset_plus_dtz` | 记录核准的 offset 和来源。距离记录独立于 MASK、波长、束心和效率开关 |
 
-设置读取拒绝未知键、重复键、无效版本、类型、范围和开关依赖。MASK 独立于
-规约设置；设置不保存测量列表、MASK 路径、束心或距离结果。文件写入采用同目录
-临时文件和原子替换，默认不覆盖。
+`freeze_task()` 对所选行校验测量、实验条件、标定及探测器，汇集参与计算的扫描、标定来源、独立 MASK 和启用的效率矩阵的原始字节 SHA-256，形成 `TaskSnapshot`。执行时 `verify_sources()` 复查文件，快照写入器还对实际读取的字节核验预期摘要。任务元数据使用 `task_format_version: 1`，记录运行时参数，即使设置未保存也可复核。
 
-规约算法和 HDF5 快照格式各为 13。效率校正中间数据集为可选项，曲线读取器仍可读取格式 12 的结果组。仪器和规约设置 YAML 均为版本 1，允许省略 `sensitivity_file`。批次 YAML 版本 2 使用 `apply_sensitivity` 开关，启用后执行预检要求提供矩阵。启用效率校正的标定报告在 `processing.sensitivity_correction` 中保存运算、有效域统计及矩阵来源。
+## 3. 数值处理与误差传播
+
+`reduce_scan(inputs, config, *, metadata=..., absolute_calibration=...)` 消费 `ReductionInputs`、解析后的 `ReductionConfig` 和可选的 `ResolvedAbsoluteCalibration`。空 Cell 扫描与扣除开关必须匹配，`sensitivity_map` 与效率开关必须匹配。传入 `blocked_beam` 会失败。直射束参考已在应用层解析为校正参数。
+
+```text
+样品散射和空 Cell 散射各自处理
+  原始计数 → 效率校正 → 归一化 → 相对立体角修正 → 透射率校正
+两路信号合并
+  样品减空 Cell → 厚度归一化 → 束挡检测与有效域合并
+  → q 图、范围与边界 → I0 绝对标定 → 径向平均
+```
+
+相对立体角修正必做。未启用的可选步骤跳过。下文中 `I` 表示当前阶段强度，`V` 只含独立像素方差，`u` 表示共享的相对标准不确定度。确定性乘因子 `f` 使强度乘 `f`、方差乘 `f²`。共享尺度项留到分箱后合成。
+
+### 3.1 计数、效率与归一化
+
+原始计数 `N` 复制为 `float64`。采用独立泊松近似，`V_raw = N`。效率文件是无表头、空白分隔的二维 ASCII 矩阵。有限正数为乘法系数 `C`，`nan` 表示无标定像素。文件按原行列对齐，无翻转、转置、平移或再次归一化。关闭时取 `C = 1`。
+
+```text
+I_eff = C N                  V_eff = C² N
+I_norm = s I_eff             V_norm = s² V_eff
+```
+
+| 模式 | s | 输出单位 | 共享尺度项 |
+| --- | --- | --- | --- |
+| `monitor` | 10⁶ / M，M 为正的 monitor 计数 | `counts_per_million_monitor` | 1 / √M |
+| `time` | 3600 / t，t 为正的计数秒数 | `counts_per_hour` | 0 |
+| `none` | 1 | `counts` | 0 |
+
+散射、透射束、空气直射束、环法标样和背景、直射束质心共用同一效率定义。未标定像素在效率步骤保留输入数值，由有效域排除。随附 [C_rowcol.mask](../config/C_rowcol.mask) 为 ³He 探测器在 1932 mm 水标定得到的行列模型乘法系数。128 × 128 中有 15,120 个有效系数，排除第 0、127 行和第 120 至 127 列。该距离仅标识矩阵来源。行列模型的系数协方差未包含在曲线误差中。
+
+### 3.2 平面几何与相对立体角
+
+以像素中心近似垂直入射束的平面探测器。设像素尺寸为 `px, py`、样探距为 `L > 0`、波长为 `λ`。几何和 q 映射共用同一束心。
+
+```text
+X = (x − cx) px                 Y = (y − cy) py
+r = √(X² + Y²)                  2θ = atan2(r, L)
+q = (4π / λ) sin(θ)
+Ω = px py L / (L² + r²)^(3/2)  Ω₀ = px py / L²
+F = Ω₀ / Ω                     I_rel = F I_norm       V_rel = F² V_norm
+```
+
+`Ω` 与 `Ω₀` 单位为 sr，比值无量纲。相对修正保留归一化单位。样品与空 Cell 必须满足逐像素相减的几何兼容性。
+
+### 3.3 直射束积分与透射率
+
+`calibration.transmission.calculate_transmission()` 在效率处理后、归一化前的空气直射束上分割束斑。检测工作图用有效像素中位数填补无效位置，再做 3 × 3 中值滤波和高斯平滑。阈值为有效区域中位数与 99.9 百分位之间按 `threshold_ratio` 插值得到的值。闭运算、填孔后取包含平滑峰值的八连通域，按配置膨胀并限制到有效像素。积分使用未经滤波的数据。
+
+透射束和空气直射束共用同一 ROI。以 `S, D` 表示两者各自的 `Σ(Cᵢ Nᵢ)`，`V_S, V_D` 是相应的 `Σ(Cᵢ² Nᵢ)`。原始计数积分仍为 `ΣNᵢ`。各扫描独立归一化，尺度因子为 `s_S, s_D`。
+
+```text
+T = (s_S S) / (s_D D)
+u_T² = V_S/S² + V_D/D² + u_monitor,S² + u_monitor,D²
+```
+
+此处给出单次比值的完整统计误差。样品和空 Cell 分别解析正的透射率。平板出射程模型在每个像素应用指数 `a`。
+
+```text
+a = (1 + √(L² + r²) / L) / 2
+I_T = I_rel / T^a             V_T = V_rel / T^(2a)
+```
+
+`TransmissionCorrectionResult.correction_factor` 为轴上的 `1/T`，实际空间变化由 `exponent_map` 及因子最小、最大值描述。透射率的共享不确定度单独传递。透射率计算不扣除局部背景，也不求束心。
+
+### 3.4 空 Cell、厚度和有效像素
+
+样品与空 Cell 分别完成上述步骤。若两者统计独立，扣除和厚度处理满足
+
+```text
+I_sub = I_sample − I_empty    V_sub = V_sample + V_empty
+I_mm  = I_sub / h             V_mm  = V_sub / h²
+```
+
+禁用扣除时保留样品信号和方差。有限负强度是有效结果。厚度 `h` 为正，单位 mm，输出单位追加 `_per_mm`。`reference_subtraction.py` 处理归一化参考信号，其输入阶段与主流程的扣除位置不同。
+
+`compile_valid_pixel_mask()` 将启用的 `rectangle` 和 `edge` 排除区取并集，生成 `True = 有效` 的布尔矩阵。拒绝重复区域名、越界、无效宽度、形状不符或全排除。效率校正开启时再与矩阵有效域相交。
+
+`detect_beamstop_mask()` 在上述有效域内使用扣除和厚度步骤之后、绝对标定之前的图像。检测副本经 3 × 3 中值滤波，从束心附近的种子向外扩展圆窗，在有效像素上按 Otsu 阈值分割暗区。开闭运算、填孔后提取与种子相交的八连通分量。候选需脱离窗口边界，外环高强度比例至少 75%，对比度至少 5σ，连续两次扩窗通过面积稳定性检查。搜索半径上限为束心到探测器边界内接半径的一半。结果向外膨胀一像素，无法可靠识别时抛出 `BeamstopDetectionError`。
+
+```text
+valid_pixel_mask = configured_valid_pixel_mask
+                 AND sensitivity_valid_pixel_mask
+                 AND NOT beamstop_shadow_mask
+```
+
+效率关闭时相应有效域等价于全真，束挡检测关闭时阴影等价于全假。最终掩膜同时用于 q 覆盖和径向平均。不得通过清零或写入 NaN 改变二维数据。
+
+### 3.5 直射束 I0 绝对标定
+
+`resolve_absolute_calibration()` 以该测量的空气直射束和相同效率矩阵为输入。I0 与透射率复用束斑识别算法，分别配置 ROI。默认膨胀次数为 I0 两次、透射率零次。设 I0 区域内的效率校正计数和为 `D₀`，对应独立方差和为 `V₀`，衰减片透过率为 `0 < T_att ≤ 1`。
+
+```text
+I0_measured = s_D D₀
+I0 = I0_measured / T_att
+K = 10 / (I0 Ω₀)
+I_abs = K I_mm                V_abs = K² V_mm
+u_I0² = V₀/D₀² + u_monitor,D² + u_att²
+```
+
+因子 10 把按 mm 归一化的强度换算为 `1/cm`。每个探测器位置按本行的实际距离计算 `Ω₀`，无需再次除以样品透射率。缺失衰减片透过率必须报错。可选的衰减片相对标准不确定度默认 0。
+
+**共享参考的近似范围。** `statistical_relative_uncertainty` 保存完整的 I0 统计相对不确定度，`relative_scale_uncertainty` 保存传播到曲线的有效分量。批次开启绝对标定时，同一 `air_direct` 同时出现在 T 分母和 I0 中。`BatchRunner` 将参考标为共享，`TransmissionResult.independent_relative_uncertainty()` 只保留透射束自身的计数和 monitor 项，绝对尺度仅保留 `u_att`。独立参考按各自的完整统计项传播。
+
+当两个积分区域相同且 `a = 1` 时，空气直射束项可精确抵消。离轴时存在 `(s_D D)^(a−1)` 残余，ROI 不同时还涉及重叠像素的协方差。当前共享处理是近似，未逐像素计算这些残余及完整协方差。不得把近似写成对任意几何和 ROI 的精确抵消。
+
+### 3.6 分箱和曲线标准不确定度
+
+`resolve_q_range()` 以最终有效域内有限 q 的覆盖范围确定自动边界。对数分箱先排除 `q = 0`。手动边界必须在覆盖范围内且上限大于下限。`create_q_bin_edges()` 生成线性或对数边界。分箱左闭右开，最后一个包含最右边界。
+
+`radial_average()` 对每个非空 bin 的 n 个有效像素作算术平均。令 `A_k` 为共同受尺度 k 影响的二维信号，`u_k` 为该尺度的相对标准不确定度。
+
+```text
+q_bin = Σ qᵢ / n              I_bin = Σ Iᵢ / n
+V_independent = Σ Vᵢ / n²
+V_scale = (I_bin u_global)² + Σₖ (mean_bin(A_k) u_k)²
+Sigma I(Q) = √(V_independent + V_scale)
+```
+
+- 无空 Cell 时，样品 monitor 和可选透射率项按平方和并入全局相对尺度。
+- 有空 Cell 时，样品、负的空 Cell 信号分别承担自身 monitor 和透射率项。各分量随厚度和绝对因子同步缩放，不能用扣除后的净信号替代各自的信号。
+- 绝对标定的有效尺度并入全局项。当前透射率误差使用分组标量近似，未按像素指数对 T 求导。曲线不保存跨 bin 协方差矩阵。
+
+空 bin 被移除，`n_pixels` 保存各输出点的有效像素数。厚度、像素几何、束心、ROI 选择及效率系数的系统误差未计入 `Sigma I(Q)`。没有 q 分辨率模型，不生成 `Sigma Q`。
+
+## 4. 几何标定与报告
+
+### 4.1 直射束质心
+
+`calibration.direct_center.calibrate_direct_center()` 要求显式闭区间 `(x_min, x_max, y_min, y_max)`。GUI 适配器将空 ROI 展开为 `(0, width−1, 0, height−1)`。算法在 ROI 与有效域的交集上计算，要求总权重为正。对任一坐标 `z ∈ {x, y}` 有
+
+```text
+W = Σ Cᵢ Nᵢ
+c_z = Σ Cᵢ Nᵢ zᵢ / W
+Var(c_z) ≈ Σ Cᵢ² Nᵢ (zᵢ − c_z)² / W²
+```
+
+误差由独立泊松计数作一阶传播，报告标准误差的单位为像素。统一归一化因子在比值中抵消。该方法要求束斑完整、未饱和、背景可忽略，不拟合或扣除背景。遮挡、截断与背景偏差不在统计误差内。`total_counts` 保留原始计数和，启用效率时 `corrected_total_counts` 保存 W。
+
+### 4.2 衍射环束心
+
+两种环法共用 `calibration.preprocessing`。标样与可选背景分别进行效率校正和归一化，再相减并限制到有效域。工作台的环法默认值为 `monitor`，文件命令适配器默认值为 `none`，三份 YAML 诊断入口取批次选项。这些入口差异由适配层决定。
+
+`calibrate_beam_center()` 用物理半径提取单个强环，默认划分 36 个方位扇区。各扇区在局部背景上方提取加权中心点，使用 `soft_l1` 拟合平面圆，更新圆心并重新寻峰。中心统计误差来自扇区拟合残差。半径、FWHM、有效扇区覆盖、峰信噪比、RMSE 和收敛标志用于审核。未收敛的结果不能绑定到任务。此拟合无需预先给出距离、波长或参考 d 值。
+
+### 4.3 固定束心测距与已知偏移
+
+`calibrate_detector_distance_offset()` 固定已知束心，在物理半径方向定位峰，以高斯峰加线性背景做稳健拟合。设参考层间距为 d，环级次为 m，拟合半径为 R。
+
+```text
+2θ = 2 asin(m λ / (2d))       0 < 2θ < π/2
+L = R / tan(2θ)               offset = L − dtz
+σ_L = σ_R / tan(2θ)
+```
+
+参考常量为[山嵛酸银 AgBh](https://doi.org/10.1107/S0021889892009762) 58.38 Å 和[硬脂酸银 AgSt](https://doi.org/10.1088/1742-6596/351/1/012024) 48.68 Å。高阶环使用相同的层间距，另传环级次。距离误差只传播半径拟合的统计项。局部背景拟合不能取代实验空 Cell 数据。
+
+`offset_plus_dtz` 直接从样品扫描头取位置，计算 `L = offset + dtz > 0`。记录 `offset_source`，不对探测器计数做拟合。工作台写入“手动输入”，文件命令由调用方提供来源。
+
+### 4.4 报告版本
+
+| format | 不使用效率矩阵时的 format_version | 启用效率校正时 |
+| --- | --- | --- |
+| `carr-sans-transmission-calculation` | 1 | 2 |
+| `carr-sans-direct-center` | 1 | 2 |
+| `carr-sans-beam-center-calibration` | 2 | 3 |
+| `carr-sans-detector-distance-offset-calibration` | 2 | 3 |
+| `carr-sans-distance-from-offset` | 1 | 1，不依赖计数 |
+
+启用效率校正的计数报告在 `processing.sensitivity_correction` 中记录矩阵来源与有效域。任务几何报告另含 `dependencies`，保存所依赖的探测器参数、位置、MASK、来源摘要以及适用的波长和束心记录 ID。诊断报告不回写配置。
+
+## 5. 结果、写入与读回
+
+### 5.1 批次完整性
+
+`ReductionResult` 保存只读的输入 `ScanSnapshot`、解析配置、各阶段强度与独立方差、掩膜、q 图与边界、`IqCurve`、来源、标题及带时区的完成时间。结果对象复制外部数组和可变元数据。后续修改草稿、原始对象或显示参数不得改变已生成的结果。
+
+`io.output_naming.build_output_stem()` 从样品名、光阑直径、波长和样品散射电机位置生成 `<sample>_<aperture>mm_<wavelength>A_<dtz/1000>m`。数值用十进制定点文本并去掉无意义的尾零。`app.output_paths` 拒绝不安全文件名、目录目标和未授权覆盖。准备阶段检查重复目标，任务入口跨行检查时使用 `casefold()`。
+
+每条测量的两个写入器消费同一 `ReductionResult`。先写 `snapshots/<stem>.h5`，再写 `<stem>.dat`。各文件分别通过同目录临时文件原子发布，两个文件之间没有跨文件事务。第二步失败时可能已有快照。仅在两份文件都写完后追加 `MeasurementOutcome` 并发出 `BatchStage.WRITE`。取消在检查点生效，调用方可通过 `BatchRunner.outcomes` 获取已完成项，不删除已写结果。
+
+### 5.2 DAT 格式
+
+`io.iq_writer` 按 UTF-8 写入三行普通表头和三列数据。下方的 `<TAB>` 表示一个制表符。
+
+```text
+<title>, reduction completed at <带时区的完成时间>
+Q<TAB>I(Q)<TAB>Sigma I(Q)
+1/angstrom<TAB><强度单位><TAB><强度单位>
+<q><TAB><I><TAB><标准不确定度>
+```
+
+标题为 `<scan_id> I(Q)`，时间用 `isoformat(sep=" ", timespec="seconds")`。数值列统一为 `.10e`。表头无注释前缀。像素数、调试信息和结构化元数据留在快照内。
+
+### 5.3 HDF5 格式
+
+根属性 `format` 为 `carr-sans-reduction-snapshot`，`format_version` 为 13，另有 `sample_scan_id`、`title`、`reduction_completed_at`。下面列出定位一次规约所需的主要数据集。可选阶段按启用情况写出。
+
+| 路径 | 内容 |
+| --- | --- |
+| `inputs/{sample_scattering,empty_cell_scattering,blocked_beam}` | 输入角色、提供状态，已提供扫描的 `scan_metadata_json` 与 `detector_data`。blocked beam 组为占位 |
+| `inputs/source_documents` | 单文件来源和 `groups/<role>/<四位索引>`。源文件保存 `text`、绝对路径、字节数及 SHA-256 |
+| `configuration` | `resolved_reduction_config_json`、`resolved_mask_definition_json` |
+| `intermediate` | `raw_counts`、`raw_variance`、各阶段强度、方差、参数和单位。空 Cell 使用 `empty_cell_` 前缀 |
+| `intermediate` 中的效率与几何 | `sensitivity_coefficients`、`sensitivity_valid_pixel_mask`、`sensitivity_correction_json`、`solid_angle_sr`、`relative_solid_angle_correction_factor` |
+| `intermediate` 中的绝对标定 | `absolute_calibration_roi_mask`、`absolute_calibration_json`、`absolute_calibrated_intensity`、`absolute_calibrated_variance` |
+| `intermediate` 中的最终二维量 | `reduced_intensity`、`reduced_variance`、`configured_valid_pixel_mask`、`beamstop_shadow_mask`、`valid_pixel_mask`、`q_map`、`q_bin_edges`、`resolved_q_range_json` |
+| `result` | `q`、`intensity`、`uncertainty`、`n_pixels` 和 `curve_metadata_json`，组属性保存 q 和强度单位 |
+| `provenance` | `reduction_provenance_json`、`software_versions_json`、`command_line_json` |
+
+三份 YAML 模式归档仪器、批次、样品信息和声明的扫描组。任务模式归档参与执行的角色、`geometry_calibration` 标定来源及独立 MASK。若使用来自文件的效率矩阵，单独归档到 `groups/sensitivity/0000`。原始字节先计算摘要，再按 UTF-8 解码保存，保留换行。库调用未提供某项源文档时，通过 `provided` 标记缺失。
+
+数值数组启用 gzip、shuffle 和 Fletcher32。JSON 数据集使用严格 JSON，拒绝非有限数。无标定系数的 NaN 保留在数值矩阵中。`io.snapshot_reader.read_iq_curve()` 校验格式标识并从结果组重建曲线，可读取结果组兼容的格式 12 快照。`read_measurement_summary()` 读取摘要。读取曲线不等同于恢复可编辑任务。
+
+## 6. 开发验证与发行
+
+### 修改范围与回归检查
+
+软件版本从 `pyproject.toml` 的 `project.version` 发布，运行时通过安装元数据读取。`SIMPLIFIED_PIPELINE_VERSION` 和 `REDUCTION_SNAPSHOT_FORMAT_VERSION` 当前各为 13，分别标识计算语义与存储格式。变更参数含义、数值模型或字段时，独立评估算法、快照、YAML 和标定报告的兼容性。
+
+| 变更范围 | 重点回归测试 |
+| --- | --- |
+| 配置、路径和任务冻结 | `test_workflow_config.py`、`test_workflow_config_writer.py`、`test_tasks.py` |
+| 原始计数合并与效率校正 | `test_ascii_reader.py`、`test_scan_merge.py`、`test_sensitivity.py` |
+| 拟合及参考量 | `test_beam_center_calibration.py`、`test_detector_distance_calibration.py`、`test_transmission.py`、`test_absolute_calibration.py` |
+| 主链、有效域与误差 | `test_pipeline.py`、`test_beamstop_mask.py`、`test_q_range.py`、`test_radial_average.py` 和各校正单元测试 |
+| 输出与调用入口 | `test_iq_writer.py`、`test_snapshot_writer.py`、`test_batch_cli.py`、`test_interactive.py`、`test_task_gui.py` |
+
+数值测试用合成矩阵独立推导预期值。例如两个像素的原始计数为 4、9，效率系数为 2、1，单看效率步骤，强度为 8、9，方差为 16、9。把这两组值直接送入同一 bin 的平均测试，均值为 8.5，独立方差为 6.25。若再传入 10% 的全局相对不确定度，总方差为 `6.25 + 0.85²`。这个例子隔离验证乘法尺度和共享误差，不包含几何校正。
+
+在开发环境执行完整测试。GUI 测试需要 Qt，缺少依赖时要检查跳过项。
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -e ".[dev,gui]"
+.\.venv\Scripts\python.exe -m pytest -q
+```
+
+### Windows 构建
+
+使用已安装运行依赖、Qt、pytest、Hatchling 和 PyInstaller 的构建环境。脚本会将当前源码安装到指定解释器中，建议为发行单独准备虚拟环境。
+
+```powershell
+.\scripts\build_release.ps1 -Gui -Python .venv\Scripts\python.exe
+```
+
+`scripts/build_release.ps1` 从项目元数据读取版本，检查版本目录不存在，核对安装版本并运行完整测试，再调用 `sans-reduce-gui.spec`。GUI 构建复制包元数据、配置模板、效率矩阵、许可证和离线文档。程序以 `--selftest` 在 Qt 离屏平台构造主窗口，退出码和日志标记通过后生成 `release/<版本>/carr-sans-reduction-<版本>-windows.zip`。
+
+省略 `-Gui` 时使用 `sans-reduce.spec` 构建控制台程序，通过 `--help` 验证启动。两种目标使用同一版本目录保护机制，已有目录时脚本拒绝写入。交付前核对压缩包内容、安装版本和解压后程序的启动日志。离屏启动检查不覆盖真实仪器数据或桌面交互验收。
